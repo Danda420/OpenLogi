@@ -423,6 +423,10 @@ impl RenderOnce for WorkflowStepRow {
                 tr!("actions.workflow_step_shell"),
                 "action-icons/terminal.svg",
             ),
+            WorkflowStep::MouseClick(_) => (
+                tr!("actions.workflow_step_mouse_click"),
+                "action-icons/mouse.svg",
+            ),
         };
         let pal = theme::palette(cx);
         let view_remove = self.view;
@@ -484,6 +488,7 @@ fn step_preview_text(step: &WorkflowStep) -> String {
                 s.clone()
             }
         }
+        WorkflowStep::MouseClick(button) => button.action().label(),
     }
 }
 

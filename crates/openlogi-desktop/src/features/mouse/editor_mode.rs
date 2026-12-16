@@ -2,13 +2,49 @@
 //! inspector edits, and whether the action picker is open on it and recording
 //! a shortcut.
 
-use openlogi_core::binding::{ButtonId, GestureDirection};
+use std::time::Instant;
+
+use openlogi_core::binding::{ButtonId, GestureDirection, KeyCombo, WorkflowStep};
 
 use super::force_sensing::ForceSensingSlider;
 use super::hotspots::MouseControlId;
 use super::inspector::{InvalidDrafts, ShortcutMode};
 use super::thumbwheel::ThumbwheelDirection;
 use crate::features::binding_editor::ShortcutRecorder;
+
+/// Gaps shorter than this are the reporter's granularity, not a pause the
+/// user made, so they add no [`WorkflowStep::Delay`].
+const MIN_MACRO_DELAY_MILLIS: u64 = 15;
+
+/// Append `combo`, pressed at `now`, to a macro being recorded. When a
+/// previous key landed at `last`, the pause between them becomes a
+/// [`WorkflowStep::Delay`] first if it is long enough to be intentional.
+/// `last` moves to `now`.
+pub(super) fn append_macro_chord(
+    steps: &mut Vec<WorkflowStep>,
+    last: &mut Option<Instant>,
+    combo: KeyCombo,
+    now: Instant,
+) {
+    append_macro_step(steps, last, WorkflowStep::PressKey(combo), now);
+}
+
+/// [`append_macro_chord`] for any step, such as a recorded mouse click.
+pub(super) fn append_macro_step(
+    steps: &mut Vec<WorkflowStep>,
+    last: &mut Option<Instant>,
+    step: WorkflowStep,
+    now: Instant,
+) {
+    if let Some(previous) = *last {
+        let millis = u64::try_from(now.duration_since(previous).as_millis()).unwrap_or(u64::MAX);
+        if millis >= MIN_MACRO_DELAY_MILLIS {
+            steps.push(WorkflowStep::Delay { millis });
+        }
+    }
+    *last = Some(now);
+    steps.push(step);
+}
 
 /// The binding editor's mode. Transitions consume the mode and return the
 /// next one, so whatever leaves a mode drops what it held: closing the
@@ -416,12 +452,101 @@ pub(super) struct PickerDrafts {
     pub invalid: InvalidDrafts,
 }
 
+/// Adjust the delay step at `idx` by `delta_millis`, clamped at zero. Steps
+/// that are not a delay are left alone.
+pub(super) fn nudge_delay(steps: &mut [WorkflowStep], idx: usize, delta_millis: i64) {
+    let Some(WorkflowStep::Delay { millis }) = steps.get_mut(idx) else {
+        return;
+    };
+    let adjusted = i64::try_from(*millis)
+        .unwrap_or(i64::MAX)
+        .saturating_add(delta_millis);
+    *millis = u64::try_from(adjusted.max(0)).unwrap_or(u64::MAX);
+}
+
 #[cfg(test)]
 mod tests {
-    use openlogi_core::binding::ButtonId;
+    use std::time::{Duration, Instant};
+
+    use openlogi_core::binding::{ButtonId, KeyCombo, WorkflowStep};
 
     use super::super::hotspots::MouseControlId;
-    use super::{EditorMode, Selection};
+    use super::{EditorMode, Selection, append_macro_chord, nudge_delay};
+
+    fn combo(key: &str) -> KeyCombo {
+        key.parse().expect("valid shortcut")
+    }
+
+    #[test]
+    fn the_first_macro_chord_has_no_delay() {
+        let mut steps = Vec::new();
+        let mut last = None;
+        let now = Instant::now();
+        append_macro_chord(&mut steps, &mut last, combo("A"), now);
+        assert_eq!(steps, vec![WorkflowStep::PressKey(combo("A"))]);
+        assert_eq!(last, Some(now));
+    }
+
+    #[test]
+    fn a_pause_between_macro_keys_becomes_a_delay_step() {
+        let mut steps = Vec::new();
+        let mut last = None;
+        let start = Instant::now();
+        append_macro_chord(&mut steps, &mut last, combo("A"), start);
+        append_macro_chord(
+            &mut steps,
+            &mut last,
+            combo("B"),
+            start + Duration::from_millis(120),
+        );
+        assert_eq!(
+            steps,
+            vec![
+                WorkflowStep::PressKey(combo("A")),
+                WorkflowStep::Delay { millis: 120 },
+                WorkflowStep::PressKey(combo("B")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_delay_can_be_edited_and_never_goes_negative() {
+        let mut steps = vec![
+            WorkflowStep::PressKey(combo("A")),
+            WorkflowStep::Delay { millis: 100 },
+            WorkflowStep::PressKey(combo("B")),
+        ];
+        nudge_delay(&mut steps, 1, 50);
+        assert_eq!(steps[1], WorkflowStep::Delay { millis: 150 });
+        nudge_delay(&mut steps, 1, -50);
+        assert_eq!(steps[1], WorkflowStep::Delay { millis: 100 });
+        nudge_delay(&mut steps, 1, -500);
+        assert_eq!(steps[1], WorkflowStep::Delay { millis: 0 });
+        // A non-delay step is left alone.
+        nudge_delay(&mut steps, 0, 50);
+        assert_eq!(steps[0], WorkflowStep::PressKey(combo("A")));
+    }
+
+    #[test]
+    fn a_gap_at_the_reporter_granularity_adds_no_macro_delay() {
+        let mut steps = Vec::new();
+        let mut last = None;
+        let start = Instant::now();
+        append_macro_chord(&mut steps, &mut last, combo("A"), start);
+        append_macro_chord(
+            &mut steps,
+            &mut last,
+            combo("B"),
+            start + Duration::from_millis(3),
+        );
+        assert_eq!(
+            steps,
+            vec![
+                WorkflowStep::PressKey(combo("A")),
+                WorkflowStep::PressKey(combo("B")),
+            ]
+        );
+    }
 
     #[test]
     fn rotation_presets_open_only_while_the_thumb_wheel_is_selected() {

@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::binding::WorkflowStep;
+
 mod button_map;
 mod device;
 #[cfg(feature = "fs")]
@@ -182,6 +184,15 @@ pub struct Config {
     /// rejects an `app:` profile key that names no alias here.
     #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
     pub apps: AppAliases,
+    /// Named reusable macro sequences, keyed by the name the user gave them.
+    /// Assigning one to a button copies its steps into that button's
+    /// [`Binding`](crate::binding::Binding) as an
+    /// [`Action::Workflow`](crate::binding::Action::Workflow); the library is
+    /// only the template, so editing a macro never changes a button that
+    /// already uses it. An older binary that does not know this field would
+    /// reject the file, which is why `fs` loads it only when present.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub macros: BTreeMap<String, Vec<WorkflowStep>>,
 }
 
 impl Default for Config {
@@ -195,6 +206,7 @@ impl Default for Config {
             ephemeral: false,
             keyboard: KeyboardConfig::default(),
             apps: AppAliases::default(),
+            macros: BTreeMap::new(),
         }
     }
 }
@@ -243,5 +255,28 @@ impl Config {
     /// selection (e.g. when the previously-selected device disappears).
     pub fn set_selected_device(&mut self, key: Option<String>) {
         self.selected_device = key;
+    }
+
+    /// The steps of the named macro, or `None` when no macro has that name.
+    #[must_use]
+    pub fn macro_steps(&self, name: &str) -> Option<&[WorkflowStep]> {
+        self.macros.get(name).map(Vec::as_slice)
+    }
+
+    /// Save `steps` under `name`, replacing a macro of the same name. An empty
+    /// sequence removes the name instead, since a macro that types nothing is
+    /// not worth keeping.
+    pub fn set_macro(&mut self, name: impl Into<String>, steps: Vec<WorkflowStep>) {
+        let name = name.into();
+        if steps.is_empty() {
+            self.macros.remove(&name);
+        } else {
+            self.macros.insert(name, steps);
+        }
+    }
+
+    /// Remove the named macro, reporting whether it existed.
+    pub fn remove_macro(&mut self, name: &str) -> bool {
+        self.macros.remove(name).is_some()
     }
 }

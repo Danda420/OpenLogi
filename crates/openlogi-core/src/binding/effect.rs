@@ -85,7 +85,7 @@ pub enum Effect<'a> {
 }
 
 /// A physical mouse button an [`Effect::Click`] should press.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MouseButton {
     /// Primary button.
     Left,
@@ -97,6 +97,20 @@ pub enum MouseButton {
     Back,
     /// Extra "forward" side button (button 5).
     Forward,
+}
+
+impl MouseButton {
+    /// The [`Action`] that synthesises this click, whose label names it.
+    #[must_use]
+    pub const fn action(self) -> Action {
+        match self {
+            Self::Left => Action::LeftClick,
+            Self::Right => Action::RightClick,
+            Self::Middle => Action::MiddleClick,
+            Self::Back => Action::MouseBack,
+            Self::Forward => Action::MouseForward,
+        }
+    }
 }
 
 /// A named shortcut whose chord is the same *concept* on every OS but not

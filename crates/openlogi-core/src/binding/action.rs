@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::application_target::ApplicationTarget;
 use super::category::Category;
+use super::effect::MouseButton;
 use super::key_combo::KeyCombo;
 use super::modifiers::BareModifiers;
 
@@ -303,6 +304,10 @@ pub enum WorkflowStep {
     RunAppleScript(String),
     /// Run a shell command (see [`Action::RunShellCommand`]).
     RunShellCommand(String),
+    /// Click a mouse button once (press and release), so a macro can mix
+    /// pointer clicks with key presses. Appended after the original steps
+    /// because the serde variant index is the on-disk format.
+    MouseClick(MouseButton),
 }
 
 /// X-macro table of every payload-free [`Action`] variant.

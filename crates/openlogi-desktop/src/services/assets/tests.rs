@@ -153,6 +153,18 @@ fn g203_lightsync_resolves_by_its_firmware_model_words() {
 }
 
 #[test]
+fn a_g402_alias_matches_its_registry_model_id() {
+    // The direct probe fills a G402's all-zero model id with `aab4`, which
+    // appears in the catalog as a legacy four-digit id rather than the
+    // five-digit `ext + pid` form. The suffix fallback is what finds it.
+    let index = catalog_index([("g402", catalog_entry("aab4", "G402", "MOUSE"))]);
+    let mut model = bare_model();
+    model.model_ids[0] = 0xaab4;
+    let hit = resolve_in_index(&index, &model, None).expect("g402 depot");
+    assert_eq!(hit.0, "g402");
+}
+
+#[test]
 fn firmware_model_words_must_spell_the_whole_display_name() {
     let index = g203_index();
     let model = g203_lightsync_model();

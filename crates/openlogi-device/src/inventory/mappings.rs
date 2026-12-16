@@ -15,7 +15,9 @@ use hidpp::register::battery::{
     ChargeReading, ChargingState as HidppRegisterChargingState, StatusLevel as HidppStatusLevel,
     StatusReading,
 };
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
+use openlogi_core::device::{
+    BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, DeviceModelInfo,
+};
 use openlogi_device_registry::keypad::find_keypad;
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
@@ -33,6 +35,32 @@ pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
 /// that `resolve_device_key` would not fold automatically.
 pub(crate) fn unit_id_is_physical(unit_id: [u8; 4]) -> bool {
     unit_id != [0; 4]
+}
+
+/// Direct devices whose `DeviceInformation` answers with an all-zero model
+/// identity are known by their USB identity instead. A small table bridges
+/// that gap for products whose asset-registry model id is published elsewhere
+/// (G HUB's depot for the G402 calls it `aab4`) but never appears on the wire.
+///
+/// Only a fully reported but empty model is filled: a probe that failed or
+/// never read `0x0003` must stay unidentified. The unit id and serial are left
+/// alone, so a device's configuration key does not move.
+pub(crate) fn backfill_direct_model_identity(
+    vendor_id: u16,
+    product_id: u16,
+    model: &mut Option<DeviceModelInfo>,
+) {
+    let Some(info) = model.as_mut() else {
+        return;
+    };
+    if info.extended_model_id != 0 || info.model_ids != [0, 0, 0] {
+        return;
+    }
+    let asset_model_id = match (vendor_id, product_id) {
+        (0x046d, 0xc07e) => 0xaab4, // G402 Hyperion Fury
+        _ => return,
+    };
+    info.model_ids[0] = asset_model_id;
 }
 
 /// Map a Bolt pairing-register device kind to our [`DeviceKind`].
@@ -739,6 +767,33 @@ mod tests {
                 "kind {input:?} mapped incorrectly"
             );
         }
+    }
+
+    #[test]
+    fn a_g402_with_no_model_ids_takes_its_registry_model_id() {
+        use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
+
+        use super::backfill_direct_model_identity;
+
+        let mut model = Some(DeviceModelInfo {
+            entity_count: 1,
+            serial_number: None,
+            unit_id: [0; 4],
+            transports: DeviceTransports::default(),
+            model_ids: [0, 0, 0],
+            extended_model_id: 0,
+        });
+        backfill_direct_model_identity(0x046d, 0xc07e, &mut model);
+        assert_eq!(model.as_ref().unwrap().model_ids, [0xaab4, 0, 0]);
+        assert_eq!(model.as_ref().unwrap().model_key(), "0aab4");
+
+        // A read that failed, or a model that is not all zero, is left alone.
+        let mut absent = None;
+        backfill_direct_model_identity(0x046d, 0xc07e, &mut absent);
+        assert!(absent.is_none());
+        let mut reported = model.clone();
+        backfill_direct_model_identity(0x046d, 0xc07f, &mut reported);
+        assert_eq!(reported.unwrap().model_ids, [0xaab4, 0, 0]);
     }
 
     #[test]

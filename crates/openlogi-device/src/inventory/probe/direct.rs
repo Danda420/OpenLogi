@@ -14,7 +14,8 @@ use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
 use crate::inventory::features::Refresh;
 use crate::inventory::mappings::{
-    direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
+    backfill_direct_model_identity, direct_identity_kind, normalize_serial_number,
+    resolve_device_kind, unit_id_is_physical,
 };
 
 /// Prefer the device's own HID++ marketing name over the host HID collection
@@ -180,6 +181,10 @@ pub(super) async fn probe_direct(
         &mut outcome,
         info.serial_number.as_deref(),
     );
+    // A G402's DeviceInformation answers with zeros: give it the model id its
+    // asset depot and button layout are keyed by, without touching its unit id
+    // (and so without moving its saved settings).
+    backfill_direct_model_identity(info.vendor_id, info.product_id, &mut probe.model_info);
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
             name: info.name.clone(),

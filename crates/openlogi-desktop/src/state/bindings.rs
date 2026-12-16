@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, KeypadPage, LongPressBinding,
-    WheelHoldBinding,
+    WheelHoldBinding, WorkflowStep,
 };
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
@@ -811,5 +811,33 @@ impl AppState {
         // The agent owns the gesture watcher; have it rebuild from config.
         self.persist_and_reload("gesture binding");
         events
+    }
+
+    /// The named macro library, for the picker's list.
+    pub fn macros(&self) -> &BTreeMap<String, Vec<WorkflowStep>> {
+        &self.config.macros
+    }
+
+    /// Save a recorded macro in the named library. The library is a template
+    /// list only: buttons that already use a macro keep their copied steps.
+    /// No reload is needed because the agent reads macros through the
+    /// bindings that reference them, not from the library itself.
+    pub fn save_macro(&mut self, name: &str, steps: Vec<WorkflowStep>) -> StateEvents {
+        let name = name.trim();
+        if name.is_empty() || steps.is_empty() {
+            return StateEvents::default();
+        }
+        self.config.edit(|config| config.set_macro(name, steps));
+        self.config.persist("macro");
+        StateEvents::default()
+    }
+
+    /// Remove a macro from the named library. Buttons that were assigned it
+    /// keep working: their binding holds a copy of the steps.
+    pub fn delete_macro(&mut self, name: &str) -> StateEvents {
+        if self.config.edit(|config| config.remove_macro(name)) {
+            self.config.persist("macro");
+        }
+        StateEvents::default()
     }
 }

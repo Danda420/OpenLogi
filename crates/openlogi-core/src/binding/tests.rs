@@ -177,6 +177,7 @@ fn workflow_roundtrips_toml() {
         WorkflowStep::Delay { millis: 5000 },
         WorkflowStep::PressKey("Shift+Enter".parse().expect("valid shortcut failed")),
         WorkflowStep::RunShellCommand("echo done".into()),
+        WorkflowStep::MouseClick(MouseButton::Left),
     ]);
     let toml = toml::to_string(&wf).expect("serialize");
     let back: Action = toml::from_str(&toml).expect("deserialize");

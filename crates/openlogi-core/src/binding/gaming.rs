@@ -111,6 +111,27 @@ pub const G903_LIGHTSPEED: GamingLayout = GamingLayout {
     stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
 };
 
+/// G402 Hyperion Fury (USB `046d:c07e`). Its DeviceInformation reports no
+/// model id, so the direct probe gives it the asset-registry id `aab4`; the
+/// resulting HID++ model key is `0aab4`. All 8 `0x8110` slots were read from
+/// the mouse itself: G1–G3 are the standard buttons, G4/G5 the two thumb
+/// buttons, and G6–G8 the three remaining controls behind and around the
+/// wheel. Host mode keeps the first five native and captures G6–G8.
+pub const G402: GamingLayout = GamingLayout {
+    model_keys: &["0aab4"],
+    slots: &[
+        Slot::native(ButtonId::LeftClick),
+        Slot::native(ButtonId::RightClick),
+        Slot::native(ButtonId::MiddleClick),
+        Slot::native(ButtonId::Back),
+        Slot::native(ButtonId::Forward),
+        Slot::stock(ButtonId::G6, Action::NextDpiPreset),
+        Slot::stock(ButtonId::G7, Action::PreviousDpiPreset),
+        Slot::stock(ButtonId::G8, Action::None),
+    ],
+    stock_dpi_presets: &[400, 800, 1600, 3200],
+};
+
 /// A gaming mouse whose layout nobody has dumped. Its first five slots are
 /// the standard HID buttons, which the OS input hook remaps without host
 /// mode. G6 and up differ per model and are not guessed.
@@ -129,7 +150,7 @@ pub const STANDARD_BUTTONS: GamingLayout = GamingLayout {
     stock_dpi_presets: &[],
 };
 
-const LAYOUTS: &[&GamingLayout] = &[&G502_LIGHTSPEED, &G903_LIGHTSPEED];
+const LAYOUTS: &[&GamingLayout] = &[&G402, &G502_LIGHTSPEED, &G903_LIGHTSPEED];
 
 /// Whether a device is a G-series mouse, and which buttons it offers. The
 /// agent, the tabs and the Buttons panel all ask this one verdict.
@@ -242,6 +263,22 @@ mod tests {
         assert_eq!(GamingButtons::Standard.layout(), &STANDARD_BUTTONS);
         assert_eq!(GamingButtons::for_device("0409f", None), None);
         assert_eq!(GamingButtons::for_device("2b042", Some(&mx)), None);
+    }
+
+    #[test]
+    fn g402_slots_match_the_button_spy_dump() {
+        let gaming = Capabilities::from_feature_ids(&[0x2201, 0x8100, 0x8110]);
+        let verdict = GamingButtons::for_device("0aab4", Some(&gaming));
+        assert_eq!(verdict, Some(GamingButtons::Dumped(&G402)));
+        let layout = verdict.unwrap().layout();
+        assert_eq!(layout.slots.len(), 8);
+        assert_eq!(layout.button_for_g_number(1), Some(ButtonId::LeftClick));
+        assert_eq!(layout.button_for_g_number(4), Some(ButtonId::Back));
+        assert_eq!(layout.button_for_g_number(5), Some(ButtonId::Forward));
+        assert_eq!(layout.button_for_g_number(6), Some(ButtonId::G6));
+        assert_eq!(layout.button_for_g_number(8), Some(ButtonId::G8));
+        assert!(!layout.needs_host_mode(ButtonId::MiddleClick));
+        assert!(layout.needs_host_mode(ButtonId::G6));
     }
 
     #[test]

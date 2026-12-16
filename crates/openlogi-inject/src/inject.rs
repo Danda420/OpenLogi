@@ -395,6 +395,11 @@ fn run_workflow(steps: &[WorkflowStep]) {
             }
             WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
             WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
+            // The same path a mouse-button Action takes, which is the only
+            // one that posts on every backend (`click_mouse` is the
+            // ownership-aware edge sender, and on non-Windows it only feeds
+            // tests).
+            WorkflowStep::MouseClick(button) => platform::execute(&button.action()),
         }
     }
 }

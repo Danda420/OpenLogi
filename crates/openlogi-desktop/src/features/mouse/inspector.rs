@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Role, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
+    rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -15,7 +15,8 @@ use gpui_kit::component::{
     input::InputState, scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
+    Action, ButtonId, GamingLayout, GestureDirection, WorkflowStep, default_binding,
+    default_binding_on,
 };
 
 use super::editor_mode::Selection;
@@ -24,7 +25,7 @@ use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
-    application_editor, command_editor, editor_section, gesture_direction_icon,
+    application_editor, command_editor, divider, editor_section, gesture_direction_icon,
 };
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
@@ -74,6 +75,14 @@ pub(super) struct ActionPickerContext<'a> {
     pub shortcut_recording: bool,
     /// The Record button's area, which holds focus while recording.
     pub shortcut_record_focus: &'a FocusHandle,
+    /// The name a recorded macro is saved under.
+    pub macro_name_input: &'a Entity<InputState>,
+    /// Whether the macro Record button is capturing keys.
+    pub macro_recording: bool,
+    /// The steps captured by the macro recording in progress.
+    pub macro_steps: &'a [WorkflowStep],
+    /// The macro Record button's area, which holds focus while recording.
+    pub macro_record_focus: &'a FocusHandle,
     pub invalid: InvalidDrafts,
     pub view: &'a Entity<MouseModelView>,
     /// Flips this card's own disclosure. The thumb wheel's rotation preset
@@ -88,6 +97,8 @@ pub(super) struct InvalidDrafts {
     pub shortcut: Option<ShortcutError>,
     pub application: bool,
     pub command: bool,
+    /// Save was pressed with no name or no recorded steps.
+    pub macro_name: bool,
 }
 
 /// Why the custom shortcut editor shows an error.
@@ -1083,6 +1094,7 @@ fn action_library(
             on_pick,
             pal,
         ))
+        .child(macro_editor(id_prefix, &picker, on_pick, pal, cx))
         .child(editor_section(tr!("actions.actions"), pal))
         .child(control_input(picker.search).cleanable(true))
         .child(
@@ -1219,6 +1231,288 @@ fn custom_shortcut_editor(
                     }),
             )
         })
+}
+
+/// The Macro editor: record a key sequence, name it, save it to the reusable
+/// library, and assign a saved macro to the button being edited. Every key is
+/// replayed as an [`Action::Workflow`], so a macro runs wherever the button's
+/// action runs.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the editor lays out capture, preview, errors and the saved list inline"
+)]
+fn macro_editor(
+    id_prefix: &'static str,
+    picker: &ActionPickerContext<'_>,
+    on_pick: &PickFn,
+    pal: Palette,
+    cx: &Context<MouseModelView>,
+) -> impl IntoElement {
+    let recording = picker.macro_recording;
+    let steps: Vec<WorkflowStep> = picker.macro_steps.to_vec();
+    let library: Vec<(String, Vec<WorkflowStep>)> =
+        AppState::try_read(cx).map_or_else(Vec::new, |state| {
+            state
+                .macros()
+                .iter()
+                .map(|(name, steps)| (name.clone(), steps.clone()))
+                .collect()
+        });
+    let invalid = picker.invalid.macro_name;
+
+    let record_view = picker.view.clone();
+    let save_view = picker.view.clone();
+    let assign_on_pick = on_pick.clone();
+
+    v_flex()
+        .gap_1()
+        .child(editor_section(tr!("actions.macros"), pal))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .debug_selector(move || format!("{id_prefix}-macro-name"))
+                        .child(control_input(picker.macro_name_input).cleanable(true)),
+                )
+                .child(
+                    div().track_focus(picker.macro_record_focus).child(
+                        Button::new(format!("{id_prefix}-macro-record"))
+                            .debug_selector(move || format!("{id_prefix}-macro-record"))
+                            .compact()
+                            .selected(recording)
+                            .label(if recording {
+                                tr!("actions.stop_recording")
+                            } else {
+                                tr!("actions.record_macro")
+                            })
+                            .on_click(move |_, window, cx| {
+                                record_view.update(cx, |view, cx| {
+                                    view.toggle_macro_recording(window, cx);
+                                });
+                            }),
+                    ),
+                )
+                .child(
+                    Button::new(format!("{id_prefix}-macro-save"))
+                        .debug_selector(move || format!("{id_prefix}-macro-save"))
+                        .compact()
+                        .label(tr!("common.save"))
+                        .on_click(move |_, window, cx| {
+                            save_view.update(cx, |view, cx| {
+                                view.save_macro(window, cx);
+                            });
+                        }),
+                ),
+        )
+        .child(macro_click_pad(id_prefix, picker.view.clone(), pal))
+        .when(recording, |editor| {
+            editor.child(
+                div()
+                    .debug_selector(move || format!("{id_prefix}-macro-recording"))
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("actions.recording_macro_hint")),
+            )
+        })
+        .when(!steps.is_empty(), |editor| {
+            editor.child(v_flex().gap_0p5().children(steps.iter().enumerate().map(
+                |(idx, step)| {
+                    let label = macro_step_label(step);
+                    let minus_view = picker.view.clone();
+                    let plus_view = picker.view.clone();
+                    h_flex()
+                            .gap_1()
+                            .items_center()
+                            .debug_selector(move || format!("{id_prefix}-macro-step-{idx}"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_caption()
+                                    .text_color(pal.text_primary)
+                                    .child(format!("{}. {label}", idx + 1)),
+                            )
+                            // A delay is the one step worth tuning after a
+                            // recording, so it gets 50 ms steppers.
+                            .when(matches!(step, WorkflowStep::Delay { .. }), |row| {
+                                row.child(
+                                    Button::new(format!("{id_prefix}-macro-delay-minus-{idx}"))
+                                        .debug_selector(move || {
+                                            format!("{id_prefix}-macro-delay-minus-{idx}")
+                                        })
+                                        .compact()
+                                        .label("−50 ms")
+                                        .on_click(move |_, _, cx| {
+                                            minus_view.update(cx, |view, cx| {
+                                                view.adjust_macro_delay(idx, -50);
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new(format!("{id_prefix}-macro-delay-plus-{idx}"))
+                                        .debug_selector(move || {
+                                            format!("{id_prefix}-macro-delay-plus-{idx}")
+                                        })
+                                        .compact()
+                                        .label("+50 ms")
+                                        .on_click(move |_, _, cx| {
+                                            plus_view.update(cx, |view, cx| {
+                                                view.adjust_macro_delay(idx, 50);
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                            })
+                },
+            )))
+        })
+        .when(invalid, |editor| {
+            editor.child(
+                div()
+                    .debug_selector(move || format!("{id_prefix}-macro-error"))
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(tr!("actions.macro_name_required")),
+            )
+        })
+        .when(!library.is_empty(), |editor| {
+            editor
+                .child(divider(pal))
+                .child(editor_section(tr!("actions.saved_macros"), pal))
+                .children(library.into_iter().enumerate().map(|(idx, (name, steps))| {
+                    let assign_on_pick = assign_on_pick.clone();
+                    let assign_steps = steps.clone();
+                    let delete_name = name.clone();
+                    let delete_view = picker.view.clone();
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                MenuRow::new((id_prefix, idx))
+                                    .debug_selector(move || {
+                                        format!("{id_prefix}-macro-saved-{idx}")
+                                    })
+                                    .role(Role::MenuItem)
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                svg()
+                                                    .path("action-icons/list-checks.svg")
+                                                    .size_4()
+                                                    .flex_none()
+                                                    .text_color(pal.text_muted),
+                                            )
+                                            .child(div().child(name.clone()))
+                                            .child(
+                                                div()
+                                                    .text_caption()
+                                                    .text_color(pal.text_muted)
+                                                    .child(macro_step_count(steps.len())),
+                                            ),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        (assign_on_pick)(
+                                            Action::Workflow(assign_steps.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                        )
+                        .child(
+                            Button::new(format!("{id_prefix}-macro-delete-{idx}"))
+                                .debug_selector(move || format!("{id_prefix}-macro-delete-{idx}"))
+                                .compact()
+                                .icon(IconName::Delete)
+                                .on_click(move |_, _, cx| {
+                                    delete_view.update(cx, |_, cx| {
+                                        AppState::apply(cx, |state| {
+                                            state.delete_macro(&delete_name)
+                                        });
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                }))
+        })
+}
+
+/// A pad that turns a click on it into a macro step. It is not focusable, so
+/// clicking it does not end a recording in progress; each mouse button maps
+/// to its own step.
+fn macro_click_pad(
+    id_prefix: &'static str,
+    view: Entity<MouseModelView>,
+    pal: Palette,
+) -> impl IntoElement {
+    let left = view.clone();
+    let right = view.clone();
+    let middle = view;
+    div()
+        .debug_selector(move || format!("{id_prefix}-macro-click-pad"))
+        .w_full()
+        .py_1p5()
+        .rounded(pal.card_radius)
+        .border_1()
+        .border_color(pal.border)
+        .text_caption()
+        .text_color(pal.text_muted)
+        .child(tr!("actions.macro_click_pad"))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            left.update(cx, |view, cx| {
+                view.push_macro_step(
+                    WorkflowStep::MouseClick(openlogi_core::binding::MouseButton::Left),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            right.update(cx, |view, cx| {
+                view.push_macro_step(
+                    WorkflowStep::MouseClick(openlogi_core::binding::MouseButton::Right),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            middle.update(cx, |view, cx| {
+                view.push_macro_step(
+                    WorkflowStep::MouseClick(openlogi_core::binding::MouseButton::Middle),
+                    window,
+                    cx,
+                );
+            });
+        })
+}
+
+/// One macro step, as the editor lists it.
+fn macro_step_label(step: &WorkflowStep) -> String {
+    match step {
+        WorkflowStep::PressKey(combo) => combo.rendered_label(),
+        WorkflowStep::TypeText(text) => format!("Type \"{text}\""),
+        WorkflowStep::Delay { millis } => format!("Wait {millis} ms"),
+        WorkflowStep::RunAppleScript(_) => "Run AppleScript".to_string(),
+        WorkflowStep::RunShellCommand(command) => format!("Run {command}"),
+        WorkflowStep::MouseClick(button) => button.action().label(),
+    }
+}
+
+/// "1 step" / "N steps" for a saved macro row.
+fn macro_step_count(count: usize) -> String {
+    if count == 1 {
+        tr!("actions.macro_one_step").to_string()
+    } else {
+        tr!("actions.macro_step_count", count => count.to_string()).to_string()
+    }
 }
 
 /// One Tap / Hold segment of the custom shortcut editor; the current mode

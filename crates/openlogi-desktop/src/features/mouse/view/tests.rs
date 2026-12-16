@@ -5,7 +5,7 @@ use gpui::{
     Entity, KeyBinding, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
     actions, size,
 };
-use openlogi_core::binding::default_binding;
+use openlogi_core::binding::{MouseButton, WorkflowStep, default_binding};
 use openlogi_core::config::Config;
 
 use super::ShortcutError::{ShiftedSymbol, Unrecognized};
@@ -376,6 +376,103 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
     cx.run_until_parked();
 }
 
+/// A macro records several keys, is saved under a name, and the saved copy
+/// assigns to a button as a workflow.
+#[gpui::test]
+fn a_recorded_macro_is_saved_and_assigned_to_the_button(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    // Focus events, which end a recording, only fire in an active window.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    click_picker_control(cx, "label-card-Button(Forward)");
+    click_picker_control(cx, "inspector-current-action");
+
+    click_picker_control(cx, "inspector-action-macro-name");
+    cx.simulate_input("my macro");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-action-macro-record");
+    assert!(
+        cx.debug_bounds("inspector-action-macro-recording")
+            .is_some(),
+        "the record button starts capturing"
+    );
+    cx.simulate_keystrokes("a");
+    cx.simulate_keystrokes("ctrl-b");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let press_count = |steps: &[WorkflowStep]| {
+        steps
+            .iter()
+            .filter(|step| matches!(step, WorkflowStep::PressKey(_)))
+            .count()
+    };
+    view.read_with(cx, |view, _| {
+        assert_eq!(press_count(&view.macro_steps), 2, "both keys are kept");
+    });
+    // The click pad adds a mouse step and, being unfocusable, does not end
+    // the recording: the next key still lands in the same macro.
+    click_picker_control(cx, "inspector-action-macro-click-pad");
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.macro_steps.last(),
+            Some(WorkflowStep::MouseClick(MouseButton::Left))
+        ));
+        assert!(
+            view.macro_recording.is_some(),
+            "a pad click does not stop recording"
+        );
+    });
+    cx.simulate_keystrokes("c");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.read_with(cx, |view, _| {
+        assert_eq!(press_count(&view.macro_steps), 3);
+    });
+    // Escape stops the recording but keeps what was captured.
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("inspector-action-macro-recording")
+            .is_none(),
+        "Escape stops the recording"
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.macro_recording.is_none());
+        assert_eq!(press_count(&view.macro_steps), 3);
+        assert!(
+            view.macro_steps
+                .iter()
+                .any(|step| matches!(step, WorkflowStep::MouseClick(_)))
+        );
+    });
+
+    click_picker_control(cx, "inspector-action-macro-save");
+    let saved = cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .and_then(|state| state.macros().get("my macro").cloned())
+            .expect("the macro was saved under its name")
+    });
+    assert!(matches!(saved.first(), Some(WorkflowStep::PressKey(_))));
+    assert!(matches!(saved.last(), Some(WorkflowStep::PressKey(_))));
+    assert!(
+        cx.debug_bounds("inspector-action-macro-saved-0").is_some(),
+        "the saved macro is listed"
+    );
+
+    click_picker_control(cx, "inspector-action-macro-saved-0");
+    view.read_with(cx, |view, _| assert!(!picker_open(view)));
+    assert_forward_binding(cx, &Action::Workflow(saved));
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 actions!(mouse_view_test, [CloseProbe]);
 
 /// Two mice, with the mouse view recording Forward's custom shortcut, and
@@ -589,6 +686,10 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 wheel_direction: ThumbwheelDirection::Up,
                 shortcut_recording: false,
                 shortcut_record_focus: &view.shortcut_record_focus,
+                macro_name_input: &view.macro_name_input,
+                macro_recording: false,
+                macro_steps: &[],
+                macro_record_focus: &view.macro_record_focus,
                 invalid: InvalidDrafts::default(),
                 view: &entity,
                 toggle: MouseModelView::toggle_action_picker,
@@ -817,6 +918,7 @@ fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext
             shortcut: Some(ShiftedSymbol),
             application: true,
             command: true,
+            macro_name: true,
         },
     };
 
