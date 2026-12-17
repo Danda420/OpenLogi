@@ -506,6 +506,49 @@ impl DeviceOp {
             color: openlogi_core::color::Rgb::new(r, g, b),
         };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
+            // A mouse just woken from sleep can stay unresponsive for several
+            // seconds, so the colour cycle is retried instead of leaving the
+            // LEDs on the firmware's white until the user presses the button.
+            // The receiver lease is dropped between attempts so the wake-time
+            // capture rearm is not kept waiting.
+            if let Some((period_ms, intensity)) = cycle {
+                const ATTEMPTS: usize = 5;
+                const RETRY_DELAY: Duration = Duration::from_secs(3);
+                let mut last_error = None;
+                for attempt in 0..ATTEMPTS {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let lease =
+                        tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
+                            .await
+                            .map_err(|_| WriteError::RequestTimedOut {
+                                operation: HidppOperation::Lighting,
+                            })?;
+                    if !device_io.allows_io() {
+                        return Err(WriteError::DeviceNotFound);
+                    }
+                    let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+                    match openlogi_hid::write::restore_default_lighting_on(
+                        &channel, period_ms, intensity,
+                    )
+                    .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(error) => {
+                            warn!(
+                                ?error,
+                                attempt,
+                                "colour cycle write failed; retrying after the device settles"
+                            );
+                            last_error = Some(error);
+                        }
+                    }
+                    drop(lease);
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
+                return Err(last_error.unwrap_or(WriteError::DeviceNotFound));
+            }
             let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
                 .await
                 .map_err(|_| WriteError::RequestTimedOut {
@@ -515,12 +558,6 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            if let Some((period_ms, intensity)) = cycle {
-                return openlogi_hid::write::restore_default_lighting_on(
-                    &channel, period_ms, intensity,
-                )
-                .await;
-            }
             let lease = write
                 .apply_on(
                     &channel,
