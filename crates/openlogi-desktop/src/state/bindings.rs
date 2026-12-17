@@ -840,4 +840,13 @@ impl AppState {
         }
         StateEvents::default()
     }
+
+    /// Rename a macro in the library, keeping its steps. A blank name or one
+    /// another macro already uses changes nothing.
+    pub fn rename_macro(&mut self, old: &str, new: &str) -> StateEvents {
+        if self.config.edit(|config| config.rename_macro(old, new)) {
+            self.config.persist("macro");
+        }
+        StateEvents::default()
+    }
 }

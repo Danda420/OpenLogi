@@ -280,4 +280,18 @@ impl Config {
     pub fn remove_macro(&mut self, name: &str) -> bool {
         self.macros.remove(name).is_some()
     }
+
+    /// Rename a macro, keeping its steps. Refuses a blank name or one another
+    /// macro already uses, and reports whether the rename happened.
+    pub fn rename_macro(&mut self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        if new.is_empty() || new == old || self.macros.contains_key(new) {
+            return false;
+        }
+        let Some(steps) = self.macros.remove(old) else {
+            return false;
+        };
+        self.macros.insert(new.to_string(), steps);
+        true
+    }
 }

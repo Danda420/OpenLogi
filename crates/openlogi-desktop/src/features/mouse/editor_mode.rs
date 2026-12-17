@@ -20,7 +20,7 @@ const MIN_MACRO_DELAY_MILLIS: u64 = 15;
 /// previous key landed at `last`, the pause between them becomes a
 /// [`WorkflowStep::Delay`] first if it is long enough to be intentional.
 /// `last` moves to `now`.
-pub(super) fn append_macro_chord(
+pub(crate) fn append_macro_chord(
     steps: &mut Vec<WorkflowStep>,
     last: &mut Option<Instant>,
     combo: KeyCombo,
@@ -30,7 +30,7 @@ pub(super) fn append_macro_chord(
 }
 
 /// [`append_macro_chord`] for any step, such as a recorded mouse click.
-pub(super) fn append_macro_step(
+pub(crate) fn append_macro_step(
     steps: &mut Vec<WorkflowStep>,
     last: &mut Option<Instant>,
     step: WorkflowStep,
@@ -454,7 +454,7 @@ pub(super) struct PickerDrafts {
 
 /// Adjust the delay step at `idx` by `delta_millis`, clamped at zero. Steps
 /// that are not a delay are left alone.
-pub(super) fn nudge_delay(steps: &mut [WorkflowStep], idx: usize, delta_millis: i64) {
+pub(crate) fn nudge_delay(steps: &mut [WorkflowStep], idx: usize, delta_millis: i64) {
     let Some(WorkflowStep::Delay { millis }) = steps.get_mut(idx) else {
         return;
     };

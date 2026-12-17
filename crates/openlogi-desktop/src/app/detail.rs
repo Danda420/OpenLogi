@@ -34,6 +34,7 @@ use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
 use crate::features::lighting::visual as light_visual;
+use crate::features::macros::MacrosPanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, confirm_turning_off_with_smooth_wheel};
@@ -112,6 +113,7 @@ pub(super) struct DetailPanels<'a> {
     pub smartshift_panel: &'a gpui::Entity<SmartShiftPanel>,
     pub momentum_panel: &'a gpui::Entity<MomentumPanel>,
     pub lighting_panel: &'a gpui::Entity<LightingPanel>,
+    pub macros_panel: &'a gpui::Entity<MacrosPanel>,
     pub camera_preview: &'a gpui::Entity<CameraPreview>,
     pub camera_controls: &'a gpui::Entity<CameraControlsPanel>,
     pub camera_presets: &'a gpui::Entity<CameraPanelPart>,
@@ -139,6 +141,7 @@ pub(super) fn detail_content(
         DetailTab::Buttons => {
             buttons_tab(panels.mouse_model, profile_icons, app_catalog, cx).into_any_element()
         }
+        DetailTab::Macros => macros_tab(panels.macros_panel).into_any_element(),
         DetailTab::ActionsRing => {
             action_ring_tab(panels.action_ring, profile_icons, app_catalog, cx).into_any_element()
         }
@@ -272,6 +275,7 @@ fn detail_navigation(
 fn detail_tab_icon(tab: DetailTab) -> &'static str {
     match tab {
         DetailTab::Buttons => "action-icons/mouse-pointer-click.svg",
+        DetailTab::Macros => "action-icons/list-checks.svg",
         DetailTab::ActionsRing => "action-icons/layout-grid.svg",
         DetailTab::Keys => "action-icons/keyboard.svg",
         DetailTab::Pointer => "action-icons/gauge.svg",
@@ -853,6 +857,19 @@ fn lighting_tab(lighting_panel: &gpui::Entity<LightingPanel>) -> impl IntoElemen
             SharedString::default(),
             Icon::new(IconName::Palette),
             lighting_panel.clone().into_any_element(),
+        ),
+    )
+}
+
+/// Macros tab: the named macro library and its editor in one card.
+fn macros_tab(macros_panel: &gpui::Entity<MacrosPanel>) -> impl IntoElement {
+    tab_body(
+        DetailTab::Macros,
+        ContentWidth::Large,
+        PanelCard::new(
+            SharedString::default(),
+            Icon::empty().path("action-icons/list-checks.svg"),
+            macros_panel.clone().into_any_element(),
         ),
     )
 }

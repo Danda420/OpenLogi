@@ -55,6 +55,22 @@ fn removing_a_macro_reports_whether_it_existed() {
 }
 
 #[test]
+fn renaming_keeps_the_steps_and_refuses_blank_or_taken_names() {
+    let mut config = Config::default();
+    config.set_macro("old", steps("hello"));
+    config.set_macro("taken", steps("other"));
+
+    assert!(config.rename_macro("old", "new"));
+    assert_eq!(config.macro_steps("new"), Some(steps("hello").as_slice()));
+    assert_eq!(config.macro_steps("old"), None);
+
+    assert!(!config.rename_macro("new", "  "));
+    assert!(!config.rename_macro("new", "taken"));
+    assert!(!config.rename_macro("missing", "whatever"));
+    assert_eq!(config.macro_steps("new"), Some(steps("hello").as_slice()));
+}
+
+#[test]
 fn an_old_config_without_macros_loads_with_an_empty_library() {
     let config: Config = toml::from_str("schema_version = 11\n").expect("old config");
     assert!(config.macros.is_empty());

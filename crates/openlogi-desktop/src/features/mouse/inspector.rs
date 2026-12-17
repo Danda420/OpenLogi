@@ -1386,60 +1386,39 @@ fn macro_editor(
                 .children(library.into_iter().enumerate().map(|(idx, (name, steps))| {
                     let assign_on_pick = assign_on_pick.clone();
                     let assign_steps = steps.clone();
-                    let delete_name = name.clone();
-                    let delete_view = picker.view.clone();
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                MenuRow::new((id_prefix, idx))
-                                    .debug_selector(move || {
-                                        format!("{id_prefix}-macro-saved-{idx}")
-                                    })
-                                    .role(Role::MenuItem)
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                svg()
-                                                    .path("action-icons/list-checks.svg")
-                                                    .size_4()
-                                                    .flex_none()
-                                                    .text_color(pal.text_muted),
-                                            )
-                                            .child(div().child(name.clone()))
-                                            .child(
-                                                div()
-                                                    .text_caption()
-                                                    .text_color(pal.text_muted)
-                                                    .child(macro_step_count(steps.len())),
-                                            ),
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        (assign_on_pick)(
-                                            Action::Workflow(assign_steps.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                            ),
-                        )
-                        .child(
-                            Button::new(format!("{id_prefix}-macro-delete-{idx}"))
-                                .debug_selector(move || format!("{id_prefix}-macro-delete-{idx}"))
-                                .compact()
-                                .icon(IconName::Delete)
-                                .on_click(move |_, _, cx| {
-                                    delete_view.update(cx, |_, cx| {
-                                        AppState::apply(cx, |state| {
-                                            state.delete_macro(&delete_name)
-                                        });
-                                        cx.notify();
-                                    });
+                    h_flex().gap_1().items_center().child(
+                        div().flex_1().min_w_0().child(
+                            MenuRow::new((id_prefix, idx))
+                                .debug_selector(move || format!("{id_prefix}-macro-saved-{idx}"))
+                                .role(Role::MenuItem)
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            svg()
+                                                .path("action-icons/list-checks.svg")
+                                                .size_4()
+                                                .flex_none()
+                                                .text_color(pal.text_muted),
+                                        )
+                                        .child(div().child(name.clone()))
+                                        .child(
+                                            div()
+                                                .text_caption()
+                                                .text_color(pal.text_muted)
+                                                .child(macro_step_count(steps.len())),
+                                        ),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    (assign_on_pick)(
+                                        Action::Workflow(assign_steps.clone()),
+                                        window,
+                                        cx,
+                                    );
                                 }),
-                        )
+                        ),
+                    )
                 }))
         })
 }

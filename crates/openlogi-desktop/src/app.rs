@@ -24,6 +24,7 @@ use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
+use crate::features::macros::MacrosPanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
@@ -77,6 +78,8 @@ enum Route {
 enum DetailTab {
     /// The mouse model with clickable button hotspots.
     Buttons,
+    /// The named macro library and its editor.
+    Macros,
     /// Cursor-centred eight-slot action launcher.
     ActionsRing,
     /// The keyboard function-row remapper with clickable F-key bubbles.
@@ -163,6 +166,15 @@ impl DetailTab {
         if shows_keys_tab {
             tabs.push(Self::Keys);
         }
+        // Macros are assigned from a button's action picker, so a device
+        // with assignable buttons gets the library and editor: a keyboard's
+        // HID++ controls, or a gaming mouse's tables. A keyboard that only
+        // reports onboard profiles (the G815) has no assignable control here,
+        // even though `GamingButtons` gives it the standard-button verdict.
+        // After Keys, so a keyboard still opens on its main screen.
+        if caps.buttons || (gaming && can_show_mouse_model) {
+            tabs.push(Self::Macros);
+        }
         // A key can be bound to the Actions Ring action from the Keys panel
         // (it's in the generic action catalog, not gated on haptics or a
         // mouse model), so any keyboard that gets a Keys tab needs the ring
@@ -212,7 +224,8 @@ impl DetailTab {
             // A keypad's keys all bind per app profile; a keyboard's F-row
             // binds globally, and a profile selector there would mislead.
             Self::Keys => state.current_keypad().is_some(),
-            Self::Pointer
+            Self::Macros
+            | Self::Pointer
             | Self::Lighting
             | Self::Camera
             | Self::Light
@@ -224,6 +237,7 @@ impl DetailTab {
     fn label(self) -> gpui::SharedString {
         match self {
             Self::Buttons => tr!("device.buttons"),
+            Self::Macros => tr!("device.macros"),
             Self::ActionsRing => tr!("action_ring.actions_ring"),
             Self::Keys => tr!("device.keys"),
             Self::Pointer => tr!("device.pointer"),
@@ -247,6 +261,7 @@ pub struct AppView {
     smartshift_panel: Entity<SmartShiftPanel>,
     momentum_panel: Entity<MomentumPanel>,
     lighting_panel: Entity<LightingPanel>,
+    macros_panel: Entity<MacrosPanel>,
     camera_preview: Entity<CameraPreview>,
     camera_controls: Entity<CameraControlsPanel>,
     camera_presets: Entity<CameraPanelPart>,
@@ -340,6 +355,7 @@ impl AppView {
         let smartshift_panel = cx.new(SmartShiftPanel::new);
         let momentum_panel = cx.new(|cx| MomentumPanel::new(MomentumScope::SelectedDevice, cx));
         let lighting_panel = cx.new(|cx| LightingPanel::new(window, cx));
+        let macros_panel = cx.new(|cx| MacrosPanel::new(window, cx));
         let camera_preview = cx.new(CameraPreview::new);
         let camera_controls = cx.new(CameraControlsPanel::new);
         let camera_presets = cx.new(|cx| CameraPanelPart::presets(camera_controls.clone(), cx));
@@ -366,6 +382,7 @@ impl AppView {
             smartshift_panel,
             momentum_panel,
             lighting_panel,
+            macros_panel,
             camera_preview,
             camera_controls,
             camera_presets,
@@ -788,6 +805,7 @@ impl AppView {
                         smartshift_panel: &self.smartshift_panel,
                         momentum_panel: &self.momentum_panel,
                         lighting_panel: &self.lighting_panel,
+                        macros_panel: &self.macros_panel,
                         camera_preview: &self.camera_preview,
                         camera_controls: &self.camera_controls,
                         camera_presets: &self.camera_presets,
