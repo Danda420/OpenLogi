@@ -1286,6 +1286,71 @@ fn first_front_marker_x(asset: &ResolvedAsset) -> Option<f32> {
 /// #2375: the purple G502 LIGHTSPEED's renders are encrypted. It drew the blob
 /// as its main view, which renders as nothing, beside the black side view and
 /// under hotspots calibrated for the purple renders.
+/// The G502 HERO's depot keys its manifest on the depot name (`g502_hero`),
+/// not on the pid the device reports (`c08b`), and nests its renders under
+/// `images/device/`. The side view must still resolve, or its G4–G6 hotspots
+/// vanish from the mouse model.
+#[test]
+fn a_depot_named_manifest_resolves_a_nested_side_view() {
+    let root = tempfile::tempdir().expect("create temp dir");
+    let dir = root.path().join("g502_hero");
+    std::fs::create_dir_all(dir.join("images/device")).expect("create nested dir");
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{"devices":[
+            {"modelId":"g502_hero","resources":[
+                {"key":"device_image","src":"images/device/front_hero.png"},
+                {"key":"device_side","src":"images/device/side_hero.png"},
+                {"key":"image_metadata","src":"metadata.json"}]}]}"#,
+    )
+    .expect("write manifest");
+    std::fs::write(
+        dir.join("metadata.json"),
+        r#"{"images":[
+            {"key":"device_image","origin":{"width":1391,"height":2700},
+             "assignments":[{"slotId":"g502hero_g1_m1",
+                             "marker":{"x":538,"y":614}}]},
+            {"key":"device_side","origin":{"width":936,"height":2700},
+             "assignments":[{"slotId":"g502hero_g4_m1",
+                             "marker":{"x":580,"y":1800}}]}]}"#,
+    )
+    .expect("write metadata");
+    std::fs::write(
+        dir.join("images/device/front_hero.png"),
+        png_header(1391, 2700),
+    )
+    .expect("write front");
+    std::fs::write(
+        dir.join("images/device/side_hero.png"),
+        png_header(936, 2700),
+    )
+    .expect("write side");
+
+    let index = index_of(
+        "g502_hero",
+        DeviceEntry {
+            model_id: "c08b".into(),
+            model_ids: Vec::new(),
+            display_name: "G502 HERO".into(),
+            kind: "MOUSE".into(),
+            asset_path: "v1/devices/g502_hero/".into(),
+            files: Vec::new(),
+        },
+    );
+    let resolver = resolver_over(&[root.path()], Some(index));
+    let model = DeviceModelInfo {
+        model_ids: [0xc08b, 0, 0],
+        ..bare_model()
+    };
+
+    let asset = resolver
+        .resolve(&model, None)
+        .expect("the G502 HERO resolves");
+    assert_eq!(asset.image_path, dir.join("images/device/front_hero.png"));
+    let side = asset.side_view.expect("the nested side view resolves");
+    assert_eq!(side.image_path, dir.join("images/device/side_hero.png"));
+}
+
 #[test]
 fn an_encrypted_colour_variant_is_drawn_as_the_base_model() {
     let root = tempfile::tempdir().expect("create temp dir");

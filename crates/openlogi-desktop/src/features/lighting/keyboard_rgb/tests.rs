@@ -2,7 +2,7 @@ use gpui::{Hsla, rgb};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 
-use super::{Owner, PALETTE, PickerEdit, PickerReport, custom_color, rgb_of};
+use super::{Owner, PALETTE, PickerEdit, PickerReport, custom_color, parse_cycle_period, rgb_of};
 
 fn lighting(enabled: bool, color: Rgb) -> Lighting {
     Lighting {
@@ -29,6 +29,15 @@ fn lighting_off_selects_no_custom_color() {
         custom_color(&lighting(false, Rgb::new(0x00, 0xff, 0xaa))),
         None
     );
+}
+
+#[test]
+fn a_typed_cycle_period_is_clamped_to_the_device_range() {
+    assert_eq!(parse_cycle_period("5000"), Some(5_000));
+    assert_eq!(parse_cycle_period(" 100 "), Some(1_000));
+    assert_eq!(parse_cycle_period("999999"), Some(20_000));
+    assert_eq!(parse_cycle_period("abc"), None);
+    assert_eq!(parse_cycle_period(""), None);
 }
 
 #[test]
@@ -204,7 +213,7 @@ mod picker {
     use gpui_kit::component::color_picker::ColorPickerState;
     use gpui_kit::component::slider::{SliderEvent, SliderState};
     use openlogi_core::color::Rgb;
-    use openlogi_core::config::{Config, UiScale};
+    use openlogi_core::config::{Config, LightingEffect, UiScale};
     use openlogi_core::device::{Capabilities, DeviceKind};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -351,6 +360,40 @@ mod picker {
         assert!(!is_open(&picker, cx));
         assert_eq!(current(cx), (true, CUSTOM));
         assert_eq!(lighting_writes(&mut receiver), 1);
+    }
+
+    /// The cycle control saves the effect and the typed speed, and the agent
+    /// gets one lighting write it can re-apply on reconnect.
+    #[gpui::test]
+    fn a_colour_cycle_with_a_typed_speed_is_saved_and_sent(cx: &mut TestAppContext) {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let (_panel, mut receiver, cx) = panel(cx);
+        while receiver.try_recv().is_ok() {}
+
+        // Tall enough that the cycle controls below the slider are laid out.
+        cx.simulate_resize(size(px(800.), px(1000.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let speed = cx
+            .debug_bounds("lighting-cycle-speed")
+            .expect("the speed field renders");
+        cx.simulate_click(speed.center(), Modifiers::none());
+        cx.simulate_keystrokes("end backspace backspace backspace backspace");
+        cx.simulate_input("3000");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let button = cx
+            .debug_bounds("light-color-cycle")
+            .expect("the cycle control renders");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        let (effect, period) = cx.read(|cx| {
+            let lighting = AppState::try_read(cx).unwrap().lighting();
+            (lighting.effect, lighting.cycle_period_ms)
+        });
+        assert_eq!(effect, LightingEffect::ColorCycle);
+        assert_eq!(period, 3_000, "the typed speed is saved");
+        assert_eq!(lighting_writes(&mut receiver), 1, "one lighting write");
     }
 
     #[gpui::test]

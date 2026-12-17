@@ -495,6 +495,11 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
+        // A colour-cycle request runs the device's Cycling effect instead of a
+        // solid colour, at the configured period and brightness.
+        let cycle = lighting
+            .is_color_cycle()
+            .then_some((lighting.cycle_period_ms, lighting.brightness));
         let (r, g, b) = lighting_rgb(lighting);
         let write = openlogi_hid::write::LightingWrite {
             method: openlogi_hid::LightingMethod::Auto,
@@ -510,6 +515,12 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+            if let Some((period_ms, intensity)) = cycle {
+                return openlogi_hid::write::restore_default_lighting_on(
+                    &channel, period_ms, intensity,
+                )
+                .await;
+            }
             let lease = write
                 .apply_on(
                     &channel,

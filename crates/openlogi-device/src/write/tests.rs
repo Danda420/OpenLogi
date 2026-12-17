@@ -14,7 +14,9 @@ use crate::write::diagnostics::{
     dump_firmware_entities_on_channel, raw_feature_calls_on_channel, read_battery_raw_on_channel,
 };
 use crate::write::dpi::expand_dpi_ranges;
-use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
+use crate::write::lighting::{
+    collect_present_zones, cycling_params, per_key_commit, per_key_frames,
+};
 use crate::write::smartshift::{
     is_missing_enhanced, is_transient_smartshift_error, smartshift_to_wheel,
     status_matches_desired, wheel_mode_to_smartshift,
@@ -309,6 +311,16 @@ fn status_match_preserves_absent_torque() {
             ..desired
         }
     ));
+}
+
+#[test]
+fn cycling_params_carry_the_period_and_intensity() {
+    let params = cycling_params(5_000, 100);
+    assert_eq!(u16::from_be_bytes([params[5], params[6]]), 5_000);
+    assert_eq!(params[7], 100);
+    assert_eq!(&params[..5], &[0; 5], "no colour is pinned");
+    // The device takes a percent, so a larger value is clamped.
+    assert_eq!(cycling_params(1_000, 200)[7], 100);
 }
 
 #[test]

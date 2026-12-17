@@ -487,6 +487,85 @@ async fn set_color_effects(
     Ok(())
 }
 
+/// The parameter block of a [`EffectId::Cycling`] effect: the 16-bit period in
+/// milliseconds at bytes 5–6 and the intensity percent at byte 7. The layout
+/// is Logitech's, as captured by G HUB and tabulated by Solaar; a zero block
+/// freezes the cycle on one colour instead of cycling.
+pub(super) fn cycling_params(period_ms: u16, intensity: u8) -> [u8; ZONE_EFFECT_PARAM_COUNT] {
+    let mut params = [0; ZONE_EFFECT_PARAM_COUNT];
+    params[5..7].copy_from_slice(&period_ms.to_be_bytes());
+    params[7] = intensity.min(100);
+    params
+}
+
+/// Return every `0x8070` zone of the device on `shared` to its colour cycle,
+/// the effect a G502 HERO runs when nothing pins a static colour. Each zone's
+/// effect list is searched for [`EffectId::Cycling`] rather than assumed at a
+/// fixed index, and the effect is written volatile so the device's stored
+/// configuration stays as it is. `period_ms` sets the cycle speed and
+/// `intensity` its brightness percent.
+pub async fn restore_default_lighting_on(
+    shared: &SharedChannel,
+    period_ms: u16,
+    intensity: u8,
+) -> Result<(), WriteError> {
+    let index = shared.device_index();
+    let mut device = Device::new(Arc::clone(shared.channel()), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let feature = open_feature::<ColorLedEffectsFeature>(&mut device).await?;
+    let zone_count = feature
+        .get_info()
+        .await
+        .map_err(classify_lighting_error)?
+        .zone_count;
+    let mut restored = 0usize;
+    for zone in 0..zone_count {
+        let zone_info = match feature.get_zone_info(zone).await {
+            Ok(info) => info,
+            Err(Hidpp20Error::UnsupportedResponse) => continue,
+            Err(error) => return Err(classify_lighting_error(error)),
+        };
+        let mut cycling = None;
+        for effect in 0..zone_info.effects_number {
+            match feature.get_zone_effect_info(zone, effect).await {
+                Ok(info) if info.effect_id == EffectId::Cycling => {
+                    cycling = Some(effect);
+                    break;
+                }
+                Ok(_) => {}
+                Err(Hidpp20Error::UnsupportedResponse) => break,
+                Err(error) => return Err(classify_lighting_error(error)),
+            }
+        }
+        let Some(effect) = cycling else {
+            debug!(index, zone, "0x8070 zone offers no colour cycle; skipping");
+            continue;
+        };
+        feature
+            .set_zone_effect(
+                zone,
+                effect,
+                cycling_params(period_ms, intensity),
+                Persistence::Volatile,
+            )
+            .await
+            .map_err(classify_lighting_error)?;
+        restored += 1;
+        tokio::time::sleep(FRAME_GAP).await;
+    }
+    if restored == 0 {
+        return Err(WriteError::FeatureUnsupported {
+            feature_hex: COLOR_LED_EFFECTS_FEATURE,
+        });
+    }
+    debug!(
+        index,
+        zone_count, restored, "restored the device's colour cycle"
+    );
+    Ok(())
+}
+
 /// The `(zone, effect index)` of the fixed-colour effect in each of zones
 /// `0..zone_count`, read from the device's own effect lists as Logi Options+
 /// does. A zone without one is skipped: a guessed index would drive whatever

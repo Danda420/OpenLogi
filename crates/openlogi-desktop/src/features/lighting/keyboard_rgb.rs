@@ -13,17 +13,21 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent};
-use gpui_kit::component::{IconName, Selectable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::component::{
+    IconName, Selectable as _, Sizable as _, Size, button::Button, h_flex, v_flex,
+};
 use openlogi_core::color::Rgb;
-use openlogi_core::config::Lighting;
+use openlogi_core::config::{
+    DEFAULT_CYCLE_PERIOD_MS, Lighting, LightingEffect, MAX_CYCLE_PERIOD_MS, MIN_CYCLE_PERIOD_MS,
+};
 
 use crate::state::{AppState, DeviceRecord, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{Toggle, control_input, toggle_row};
 use crate::ui::slider_row::SliderRow;
-use crate::ui::theme::{self, Palette};
+use crate::ui::theme::{self, Palette, Typography as _};
 
 /// The coloured face of a swatch.
 const SWATCH: f32 = 24.;
@@ -64,6 +68,16 @@ fn rgb_of(color: Hsla) -> Rgb {
     }
     let color = Rgba::from(color);
     Rgb::new(channel(color.r), channel(color.g), channel(color.b))
+}
+
+/// Parse a typed colour-cycle speed, clamped to the range devices accept.
+/// `None` for anything that is not a number.
+fn parse_cycle_period(text: &str) -> Option<u16> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .map(|raw| u16::try_from(raw).unwrap_or(u16::MAX))
+        .map(|ms| ms.clamp(MIN_CYCLE_PERIOD_MS, MAX_CYCLE_PERIOD_MS))
 }
 
 /// One report from the custom-color picker.
@@ -155,6 +169,8 @@ fn light_the_keys(color: Rgb, cx: &mut App) {
         let mut next = state.lighting();
         next.enabled = true;
         next.color = color;
+        // Picking a colour leaves the device's colour cycle.
+        next.effect = LightingEffect::Solid;
         state.commit_lighting(next)
     });
 }
@@ -165,6 +181,10 @@ pub struct LightingPanel {
     picker: Entity<ColorPickerState>,
     /// The edit in that picker. Only [`Self::picker_reported`] moves it.
     edit: PickerEdit,
+    /// The colour-cycle speed in milliseconds, as typed.
+    cycle_speed_input: Entity<InputState>,
+    /// The last typed speed was not a number.
+    cycle_invalid: bool,
     _state_obs: Subscription,
     _picker_subscriptions: Vec<Subscription>,
 }
@@ -189,6 +209,21 @@ impl LightingPanel {
         );
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::LightingChanged(_)));
+        let initial_period = AppState::try_read(cx)
+            .map_or(DEFAULT_CYCLE_PERIOD_MS, |s| s.lighting().cycle_period_ms);
+        let cycle_speed_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("lighting.cycle_speed_placeholder"))
+        });
+        cycle_speed_input.update(cx, |input, cx| {
+            input.set_value(initial_period.to_string(), window, cx);
+        });
+        cx.subscribe(&cycle_speed_input, |panel, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                panel.cycle_invalid = false;
+                cx.notify();
+            }
+        })
+        .detach();
         let picker = cx.new(|cx| ColorPickerState::new(window, cx));
         let (hex_input, sliders) = {
             let picker = picker.read(cx);
@@ -238,9 +273,34 @@ impl LightingPanel {
             brightness,
             picker,
             edit: PickerEdit::Closed,
+            cycle_speed_input,
+            cycle_invalid: false,
             _state_obs: state_obs,
             _picker_subscriptions: subscriptions,
         }
+    }
+
+    /// Apply the device's colour cycle at the speed typed in the field.
+    fn start_color_cycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.cycle_speed_input.read(cx).value().to_string();
+        let Some(period) = parse_cycle_period(&text) else {
+            self.cycle_invalid = true;
+            cx.notify();
+            return;
+        };
+        self.cycle_invalid = false;
+        AppState::apply(cx, |state| {
+            let mut next = state.lighting();
+            next.enabled = true;
+            next.effect = LightingEffect::ColorCycle;
+            next.cycle_period_ms = period;
+            state.commit_lighting(next)
+        });
+        // Show the range-clamped value that was actually applied.
+        self.cycle_speed_input.update(cx, |input, cx| {
+            input.set_value(period.to_string(), window, cx);
+        });
+        cx.notify();
     }
 
     /// Move the picker edit on a picker report, and write what it settles.
@@ -309,6 +369,10 @@ impl LightingPanel {
 }
 
 impl Render for LightingPanel {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the panel lays out the toggle, swatches, picker, sliders and cycle row inline"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let lighting = AppState::try_read(cx).map_or_else(Default::default, AppState::lighting);
@@ -327,11 +391,36 @@ impl Render for LightingPanel {
                 .update(cx, |picker, cx| picker.set_value(color, window, cx));
         }
 
+        // While the cycle runs no swatch is the current look, even though a
+        // colour stays saved for when the user goes back to a solid one.
+        let shown = if lighting.effect == LightingEffect::ColorCycle {
+            Lighting {
+                enabled: false,
+                ..lighting.clone()
+            }
+        } else {
+            lighting.clone()
+        };
+        // Keep the speed field on the saved period unless the user is typing.
+        let period_text = lighting.cycle_period_ms.to_string();
+        let speed_value = self.cycle_speed_input.read(cx).value().to_string();
+        let speed_focused = self
+            .cycle_speed_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !speed_focused && speed_value != period_text {
+            self.cycle_speed_input.update(cx, |input, cx| {
+                input.set_value(period_text, window, cx);
+            });
+        }
+
         let swatches: Vec<_> = PALETTE
             .iter()
-            .map(|&color| swatch(color, &lighting, pal))
+            .map(|&color| swatch(color, &shown, pal))
             .collect();
-        let custom = self.custom_control(&lighting, pal, window, cx);
+        let custom = self.custom_control(&shown, pal, window, cx);
+        let cycle_view = cx.entity();
 
         v_flex()
             .gap_3()
@@ -371,6 +460,52 @@ impl Render for LightingPanel {
                     format!("{}%", self.brightness.shown(lighting.brightness)),
                     ["100%"],
                 ),
+            )
+            // A picked colour replaces the device's own effect, so offer the
+            // way back to it (the G502 HERO's colour cycle) and let its speed
+            // be chosen here.
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| "lighting-cycle-speed".into())
+                                    .child(control_input(&self.cycle_speed_input)),
+                            )
+                            .child(
+                                Button::new("light-color-cycle")
+                                    .debug_selector(|| "light-color-cycle".to_string())
+                                    .compact()
+                                    .outline()
+                                    .label(tr!("lighting.restore_default_effect"))
+                                    .on_click(move |_, window, cx| {
+                                        cycle_view.update(cx, |panel, cx| {
+                                            panel.start_color_cycle(window, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "lighting-cycle-hint".into())
+                            .text_caption()
+                            .text_color(if self.cycle_invalid {
+                                pal.text_danger
+                            } else {
+                                pal.text_muted
+                            })
+                            .child(if self.cycle_invalid {
+                                tr!("lighting.cycle_speed_invalid")
+                            } else {
+                                tr!("lighting.restore_default_effect_description")
+                            }),
+                    ),
             )
     }
 }

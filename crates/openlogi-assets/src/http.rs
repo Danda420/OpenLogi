@@ -200,9 +200,10 @@ impl AssetClient {
         dir: &Path,
         file: &FileEntry,
     ) -> Result<FetchOutcome, AssetError> {
-        // `name` comes from remote metadata; validate it down to a single
-        // path component before any path is built.
-        let dst = safe_component_path(dir, &file.name, "asset file name")?;
+        // `name` comes from remote metadata; validate every path component
+        // before any path is built. Some depots nest their renders under
+        // `images/device/`.
+        let dst = safe_relative_path(dir, &file.name, "asset file name")?;
         if cached_matches(&dst, &file.sha256) {
             return Ok(FetchOutcome::CacheHit);
         }
@@ -317,6 +318,33 @@ pub fn safe_component_path(
     }
 }
 
+/// Resolve `name` under `base` as a relative path of plain components, for
+/// registry file names that include directories such as
+/// `images/device/front_hero.png`. Every `/`-separated component is checked
+/// like [`safe_component_path`] does, so an absolute name, `.`/`..`, an empty
+/// component, or a backslash is rejected.
+pub fn safe_relative_path(base: &Path, name: &str, label: &str) -> Result<PathBuf, AssetError> {
+    let reject = || AssetError::UnsafeComponent {
+        label: label.to_owned(),
+        component: name.to_owned(),
+    };
+    if name.is_empty() || name.contains('\\') {
+        return Err(reject());
+    }
+    let mut path = base.to_path_buf();
+    for component in name.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(reject());
+        }
+        let mut parts = Path::new(component).components();
+        match (parts.next(), parts.next()) {
+            (Some(Component::Normal(_)), None) => path.push(component),
+            _ => return Err(reject()),
+        }
+    }
+    Ok(path)
+}
+
 /// Write `bytes` beside `dst` and atomically rename into place.
 ///
 /// The temporary file is created in the destination directory and committed via
@@ -329,6 +357,11 @@ pub(crate) fn write_replace(dst: &Path, bytes: &[u8]) -> Result<(), AssetError> 
         path: dst.to_owned(),
         source,
     };
+    // Registry names may nest (`images/device/front_hero.png`); the
+    // directory is part of the validated relative path.
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(fail)?;
+    }
     let mut file = AtomicWriteFile::open(dst).map_err(fail)?;
     file.write_all(bytes).map_err(fail)?;
     file.commit().map_err(fail)
@@ -362,7 +395,9 @@ pub fn cached_matches(path: &Path, expected_sha: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AssetClient, is_retryable, safe_component_path, write_replace};
+    use super::{
+        AssetClient, is_retryable, safe_component_path, safe_relative_path, write_replace,
+    };
     use std::path::Path;
     use ureq::Error;
 
@@ -438,6 +473,46 @@ mod tests {
                 "{name:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn safe_relative_path_accepts_nested_registry_names() {
+        assert_eq!(
+            safe_relative_path(Path::new("/cache"), "images/device/front_hero.png", "asset").ok(),
+            Some(Path::new("/cache").join("images/device/front_hero.png"))
+        );
+        assert_eq!(
+            safe_relative_path(Path::new("/cache"), "front.png", "asset").ok(),
+            Some(Path::new("/cache").join("front.png"))
+        );
+    }
+
+    #[test]
+    fn safe_relative_path_rejects_traversal_and_absolute_names() {
+        for name in [
+            "",
+            "/etc/passwd",
+            "images//front.png",
+            "images/../front.png",
+            "images/./front.png",
+            "images\\front.png",
+            "..",
+        ] {
+            assert!(
+                safe_relative_path(Path::new("/cache"), name, "asset").is_err(),
+                "{name:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn write_replace_creates_missing_parent_directories() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let dst = dir.path().join("images/device/front_hero.png");
+
+        write_replace(&dst, b"png").expect("nested write");
+
+        assert_eq!(std::fs::read(&dst).expect("read back"), b"png");
     }
 
     #[test]

@@ -706,6 +706,27 @@ fn default_true() -> bool {
     true
 }
 
+/// What a device's lighting runs: one solid colour, or its own colour cycle.
+///
+/// Crosses the agent↔GUI IPC inside [`Lighting`], so variant order is wire
+/// format: append only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingEffect {
+    /// One static colour.
+    #[default]
+    Solid,
+    /// The device's colour cycle (HID++ `0x8070` Cycling effect).
+    ColorCycle,
+}
+
+/// Shortest colour-cycle period a device takes, in milliseconds.
+pub const MIN_CYCLE_PERIOD_MS: u16 = 1_000;
+/// Longest colour-cycle period a device takes, in milliseconds.
+pub const MAX_CYCLE_PERIOD_MS: u16 = 20_000;
+/// Period a fresh colour cycle starts at.
+pub const DEFAULT_CYCLE_PERIOD_MS: u16 = 5_000;
+
 /// Per-device RGB lighting: a single static color, brightness, and on/off.
 /// Deliberately basic — per-key effects are a later addition.
 ///
@@ -726,12 +747,23 @@ pub struct Lighting {
         deserialize_with = "deserialize_lighting_color"
     )]
     pub color: Rgb,
-    /// Brightness percent (`0`–`100`).
+    /// Brightness percent (`0`–`100`). The colour cycle runs at this
+    /// intensity too.
     #[serde(
         default = "default_lighting_brightness",
         deserialize_with = "deserialize_brightness"
     )]
     pub brightness: u8,
+    /// Which effect runs: the static colour or the device's colour cycle.
+    #[serde(default)]
+    pub effect: LightingEffect,
+    /// Colour-cycle period in milliseconds, between
+    /// [`MIN_CYCLE_PERIOD_MS`] and [`MAX_CYCLE_PERIOD_MS`].
+    #[serde(
+        default = "default_cycle_period_ms",
+        deserialize_with = "deserialize_cycle_period_ms"
+    )]
+    pub cycle_period_ms: u16,
 }
 
 /// Persisted settings for a standalone light such as Logitech Litra.
@@ -833,12 +865,27 @@ impl Default for Lighting {
             enabled: default_lighting_enabled(),
             color: default_lighting_color(),
             brightness: default_lighting_brightness(),
+            effect: LightingEffect::default(),
+            cycle_period_ms: default_cycle_period_ms(),
         }
+    }
+}
+
+impl Lighting {
+    /// Whether this asks for the device's colour cycle: the cycle effect while
+    /// lighting is on.
+    #[must_use]
+    pub fn is_color_cycle(&self) -> bool {
+        self.enabled && self.effect == LightingEffect::ColorCycle
     }
 }
 
 fn default_lighting_enabled() -> bool {
     true
+}
+
+fn default_cycle_period_ms() -> u16 {
+    DEFAULT_CYCLE_PERIOD_MS
 }
 
 fn default_lighting_color() -> Rgb {
@@ -860,6 +907,21 @@ where
     } else {
         Err(serde::de::Error::custom(format_args!(
             "brightness must be between 0 and 100, got {value}"
+        )))
+    }
+}
+
+/// Reject a colour-cycle period outside the range devices accept.
+fn deserialize_cycle_period_ms<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u16::deserialize(deserializer)?;
+    if (MIN_CYCLE_PERIOD_MS..=MAX_CYCLE_PERIOD_MS).contains(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(format_args!(
+            "cycle period must be between {MIN_CYCLE_PERIOD_MS} and {MAX_CYCLE_PERIOD_MS} ms, got {value}"
         )))
     }
 }

@@ -72,20 +72,36 @@ pub struct GamingLayout {
 /// inputs, and the same hotspot metadata to `1` and `2` (#2375).
 pub const G502_LIGHTSPEED: GamingLayout = GamingLayout {
     model_keys: &["0407f", "1407f", "2407f"],
-    slots: &[
-        Slot::native(ButtonId::LeftClick),
-        Slot::native(ButtonId::RightClick),
-        Slot::native(ButtonId::MiddleClick),
-        Slot::native(ButtonId::Back),
-        Slot::native(ButtonId::Forward),
-        Slot::stock(ButtonId::G6, Action::DpiShift),
-        Slot::stock(ButtonId::G7, Action::PreviousDpiPreset),
-        Slot::stock(ButtonId::G8, Action::NextDpiPreset),
-        // G9 cycles the onboard profiles, which has no host equivalent.
-        Slot::stock(ButtonId::G9, Action::None),
-        Slot::silent(ButtonId::WheelTiltRight),
-        Slot::silent(ButtonId::WheelTiltLeft),
-    ],
+    slots: G502_SLOTS,
+    stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
+};
+
+/// The G502's 11 slots in `0x8110` order, shared by the wireless and wired
+/// models: G1–G5 the standard buttons, G6 the sniper button, G7/G8 the DPI
+/// pair, G9 the profile switch (no host equivalent), and G10/G11 the wheel
+/// tilts. Read from a G502 HERO with `openlogi diag mouse-buttons`; its
+/// depot metadata puts G10 right of the wheel and G11 left.
+const G502_SLOTS: &[Slot] = &[
+    Slot::native(ButtonId::LeftClick),
+    Slot::native(ButtonId::RightClick),
+    Slot::native(ButtonId::MiddleClick),
+    Slot::native(ButtonId::Back),
+    Slot::native(ButtonId::Forward),
+    Slot::stock(ButtonId::G6, Action::DpiShift),
+    Slot::stock(ButtonId::G7, Action::PreviousDpiPreset),
+    Slot::stock(ButtonId::G8, Action::NextDpiPreset),
+    // G9 cycles the onboard profiles, which has no host equivalent.
+    Slot::stock(ButtonId::G9, Action::None),
+    Slot::silent(ButtonId::WheelTiltRight),
+    Slot::silent(ButtonId::WheelTiltLeft),
+];
+
+/// G502 HERO (USB `046d:c08b`; older firmware reports the legacy model id
+/// `aae6`). The wired G502 shares the wireless model's button order, so it
+/// takes [`G502_SLOTS`] unchanged.
+pub const G502_HERO: GamingLayout = GamingLayout {
+    model_keys: &["0c08b", "0aae6"],
+    slots: G502_SLOTS,
     stock_dpi_presets: &[400, 800, 1600, 3200, 6400],
 };
 
@@ -150,7 +166,7 @@ pub const STANDARD_BUTTONS: GamingLayout = GamingLayout {
     stock_dpi_presets: &[],
 };
 
-const LAYOUTS: &[&GamingLayout] = &[&G402, &G502_LIGHTSPEED, &G903_LIGHTSPEED];
+const LAYOUTS: &[&GamingLayout] = &[&G402, &G502_HERO, &G502_LIGHTSPEED, &G903_LIGHTSPEED];
 
 /// Whether a device is a G-series mouse, and which buttons it offers. The
 /// agent, the tabs and the Buttons panel all ask this one verdict.
@@ -279,6 +295,22 @@ mod tests {
         assert_eq!(layout.button_for_g_number(8), Some(ButtonId::G8));
         assert!(!layout.needs_host_mode(ButtonId::MiddleClick));
         assert!(layout.needs_host_mode(ButtonId::G6));
+    }
+
+    #[test]
+    fn g502_hero_shares_the_g502_slot_order() {
+        let gaming = Capabilities::from_feature_ids(&[0x2201, 0x8081, 0x8100, 0x8110]);
+        for key in ["0c08b", "0aae6"] {
+            assert_eq!(
+                GamingButtons::for_device(key, Some(&gaming)),
+                Some(GamingButtons::Dumped(&G502_HERO)),
+                "model key {key}"
+            );
+        }
+        assert_eq!(G502_HERO.slots.len(), 11);
+        assert_eq!(G502_HERO.button_for_g_number(6), Some(ButtonId::G6));
+        assert_eq!(G502_HERO.slot_of(ButtonId::WheelTiltRight), Some(9));
+        assert_eq!(G502_HERO.slot_of(ButtonId::WheelTiltLeft), Some(10));
     }
 
     #[test]

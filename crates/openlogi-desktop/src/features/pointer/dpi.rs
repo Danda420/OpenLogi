@@ -9,13 +9,14 @@
 //! exposes exact device-supported values once the list is known.
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window,
-    div, px,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{InputEvent, InputState},
     slider::{Slider, SliderState},
     v_flex,
 };
@@ -26,7 +27,7 @@ use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_
 use super::report_rate::{ReportRateFacts, report_rate_section};
 use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::PresetChip;
+use crate::ui::components::{PresetChip, control_input};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -37,6 +38,13 @@ pub struct DpiPanel {
     slider: Option<DpiSlider>,
     /// The pointer-speed slider of a mouse without adjustable DPI.
     pointer_speed: Option<PointerSpeedSlider>,
+    /// The typed-DPI field, created on first use because `InputState` needs a
+    /// window.
+    dpi_entry: Option<Entity<InputState>>,
+    /// Whether the typed-DPI field is open under the slider.
+    editing_dpi: bool,
+    /// The last typed DPI could not be parsed.
+    dpi_entry_invalid: bool,
     _state_obs: Subscription,
 }
 
@@ -84,8 +92,62 @@ impl DpiPanel {
         Self {
             slider: None,
             pointer_speed: None,
+            dpi_entry: None,
+            editing_dpi: false,
+            dpi_entry_invalid: false,
             _state_obs: state_obs,
         }
+    }
+
+    /// Open the typed-DPI field on `dpi`, creating it the first time.
+    fn open_dpi_entry(&mut self, dpi: Dpi, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self.dpi_entry.get_or_insert_with(|| {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr!("pointer.enter_dpi_placeholder"))
+            });
+            cx.subscribe(&input, |panel, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => panel.commit_typed_dpi(cx),
+                InputEvent::Change => {
+                    panel.dpi_entry_invalid = false;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            })
+            .detach();
+            input
+        });
+        entry.update(cx, |input, cx| {
+            input.set_value(dpi.to_string(), window, cx);
+            input.focus(window, cx);
+        });
+        self.editing_dpi = true;
+        self.dpi_entry_invalid = false;
+        cx.notify();
+    }
+
+    /// Close the typed-DPI field without writing.
+    fn cancel_dpi_entry(&mut self, cx: &mut Context<Self>) {
+        self.editing_dpi = false;
+        self.dpi_entry_invalid = false;
+        cx.notify();
+    }
+
+    /// Write the typed DPI, snapped to a value the device supports.
+    fn commit_typed_dpi(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = &self.dpi_entry else {
+            return;
+        };
+        let text = entry.read(cx).value().to_string();
+        let Some(dpi) = parse_typed_dpi(&text) else {
+            self.dpi_entry_invalid = true;
+            cx.notify();
+            return;
+        };
+        let dpi = AppState::try_read(cx).map_or(dpi, |state| state.normalize_active_dpi(dpi));
+        AppState::apply(cx, |state| state.commit_dpi(dpi));
+        self.editing_dpi = false;
+        self.dpi_entry_invalid = false;
+        cx.notify();
     }
 
     fn ensure_slider(
@@ -173,6 +235,10 @@ impl Render for DpiPanel {
 
 impl DpiPanel {
     /// The DPI value, slider, range and presets.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the section lays out the value row, typed entry, presets and range inline"
+    )]
     fn dpi_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
@@ -200,6 +266,10 @@ impl DpiPanel {
             .collect();
 
         let range_label = dpi_range_label(&snapshot.status, snapshot.reachable);
+        let open_view = cx.entity();
+        let set_view = cx.entity();
+        let cancel_view = cx.entity();
+        let current_dpi = snapshot.dpi;
         let slider = slider_element(
             &snapshot.status,
             self.slider.as_ref().map(|current| current.slider.slider()),
@@ -220,8 +290,59 @@ impl DpiPanel {
             .child(
                 SliderRow::new(tr!("pointer.dpi"), slider)
                     .value(snapshot.dpi.to_string(), [widest.to_string()])
-                    .hint(range_label),
+                    .hint(range_label)
+                    .value_entry("dpi-value-entry", tr!("pointer.enter_dpi"), {
+                        move |_, window, cx| {
+                            open_view.update(cx, |panel, cx| {
+                                panel.open_dpi_entry(current_dpi, window, cx);
+                            });
+                        }
+                    }),
             )
+            .when(self.editing_dpi, |section| {
+                section.child(
+                    v_flex()
+                        .gap_1()
+                        .w_full()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .w_full()
+                                .children(self.dpi_entry.as_ref().map(|entry| {
+                                    div().flex_1().min_w_0().child(control_input(entry))
+                                }))
+                                .child(
+                                    Button::new("dpi-entry-set")
+                                        .compact()
+                                        .label(tr!("common.set"))
+                                        .on_click(move |_, _, cx| {
+                                            set_view.update(cx, |panel, cx| {
+                                                panel.commit_typed_dpi(cx);
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("dpi-entry-cancel")
+                                        .compact()
+                                        .ghost()
+                                        .label(tr!("common.cancel"))
+                                        .on_click(move |_, _, cx| {
+                                            cancel_view.update(cx, |panel, cx| {
+                                                panel.cancel_dpi_entry(cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                        .when(self.dpi_entry_invalid, |column| {
+                            column.child(
+                                div()
+                                    .text_caption()
+                                    .text_color(pal.text_danger)
+                                    .child(tr!("pointer.enter_dpi_invalid")),
+                            )
+                        }),
+                )
+            })
             .child(
                 v_flex()
                     .gap_2()
@@ -241,6 +362,16 @@ impl DpiPanel {
             )
             .into_any_element()
     }
+}
+
+/// Parse a typed DPI: a whole number that fits HID++'s 16-bit field. The
+/// device's own supported list is applied later by
+/// [`AppState::normalize_active_dpi`].
+fn parse_typed_dpi(text: &str) -> Option<Dpi> {
+    text.trim()
+        .parse::<u32>()
+        .ok()
+        .and_then(|raw| Dpi::try_from(raw).ok())
 }
 
 fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
@@ -410,4 +541,22 @@ fn add_preset_chip() -> impl IntoElement {
                 state.commit_dpi_presets(presets)
             });
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_typed_dpi;
+
+    #[test]
+    fn typed_dpi_accepts_whole_numbers_with_surrounding_space() {
+        assert_eq!(parse_typed_dpi(" 1600 ").map(u16::from), Some(1600));
+        assert_eq!(parse_typed_dpi("400").map(u16::from), Some(400));
+    }
+
+    #[test]
+    fn typed_dpi_rejects_text_negatives_and_overflow() {
+        for text in ["", "abc", "-5", "1.5", "70000"] {
+            assert!(parse_typed_dpi(text).is_none(), "{text:?}");
+        }
+    }
 }
