@@ -15,7 +15,8 @@ use super::{
 };
 use crate::binding::{
     Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    GKeyProfile, GamingLayout, KeypadPage, LongPressBinding, RingAction, WheelHoldBinding,
+    default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -754,6 +755,87 @@ impl Config {
             .entry(device_key.to_string())
             .or_default()
             .smooth_wheel = enabled;
+    }
+}
+
+impl Config {
+    /// Rewrite every assigned copy of `old` to `new` across all devices: the
+    /// single, gesture, long-press and wheel-hold binding shapes, the per-app
+    /// overrides, the G-Shift layer and the stored gesture arms. Returns how
+    /// many actions changed.
+    ///
+    /// Assigning a macro copies its steps into the binding, so this is what
+    /// keeps a button in step with an edited macro without turning bindings
+    /// into references that could dangle when a macro is deleted.
+    pub fn replace_action_everywhere(&mut self, old: &Action, new: &Action) -> usize {
+        let mut changed = 0;
+        for device in self.devices.values_mut() {
+            for binding in device.bindings.values_mut() {
+                changed += retarget_binding(binding, old, new);
+            }
+            for actions in device.per_app_bindings.values_mut() {
+                for action in actions.values_mut() {
+                    changed += retarget_action(action, old, new);
+                }
+            }
+            for action in device.gshift_bindings.values_mut() {
+                changed += retarget_action(action, old, new);
+            }
+            for gestures in device.disabled_gestures.values_mut() {
+                for action in gestures.values_mut() {
+                    changed += retarget_action(action, old, new);
+                }
+            }
+        }
+        changed
+    }
+}
+
+fn retarget_binding(binding: &mut Binding, old: &Action, new: &Action) -> usize {
+    match binding {
+        Binding::Single(action) => retarget_action(action, old, new),
+        Binding::Gesture(arms) => arms
+            .values_mut()
+            .map(|action| retarget_action(action, old, new))
+            .sum(),
+        Binding::LongPress(press) => {
+            let short = press.short().clone();
+            let long = press.long().clone();
+            let mut changed = 0;
+            let short = if short == *old {
+                changed += 1;
+                new.clone()
+            } else {
+                short
+            };
+            let long = if long == *old {
+                changed += 1;
+                new.clone()
+            } else {
+                long
+            };
+            if changed > 0 {
+                *binding = Binding::LongPress(LongPressBinding::new(short, long));
+            }
+            changed
+        }
+        Binding::WheelHold(hold) => {
+            if *hold.click() == *old {
+                *binding = Binding::WheelHold(WheelHoldBinding::horizontal_scroll(new.clone()));
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+fn retarget_action(action: &mut Action, old: &Action, new: &Action) -> usize {
+    if action == old {
+        *action = new.clone();
+        1
+    } else {
+        0
     }
 }
 

@@ -265,6 +265,14 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Repeat a workflow for as long as its button is held, restarting the
+    /// sequence immediately after its last step. Appended last: variant order
+    /// is wire format.
+    WorkflowWhileHeld(Vec<WorkflowStep>),
+    /// Repeat a workflow until its button is pressed again: the first press
+    /// starts the loop, the second stops it. Appended last: variant order is
+    /// wire format.
+    WorkflowToggle(Vec<WorkflowStep>),
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -419,6 +427,12 @@ macro_rules! derive_action_core {
                     Action::RunAppleScript(_) => "Run AppleScript".into(),
                     Action::RunShellCommand(_) => "Run Command".into(),
                     Action::Workflow(steps) => format!("Workflow ({} steps)", steps.len()),
+                    Action::WorkflowWhileHeld(steps) => {
+                        format!("Repeat while held ({} steps)", steps.len())
+                    }
+                    Action::WorkflowToggle(steps) => {
+                        format!("Repeat toggle ({} steps)", steps.len())
+                    }
                     Action::OpenApplication(target) => format!("Open {}", target.display_name()),
                     Action::HoldShortcut(combo) => format!("Hold {}", combo.rendered_label()),
                     Action::TapKeyHoldingModifiers(combo) => match combo.rendered_modifiers() {
@@ -446,6 +460,8 @@ macro_rules! derive_action_core {
                     | Action::RunAppleScript(_)
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
+                    | Action::WorkflowWhileHeld(_)
+                    | Action::WorkflowToggle(_)
                     | Action::OpenApplication(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
@@ -478,6 +494,8 @@ macro_rules! derive_action_core {
                     | Action::RunAppleScript(_)
                     | Action::RunShellCommand(_)
                     | Action::Workflow(_)
+                    | Action::WorkflowWhileHeld(_)
+                    | Action::WorkflowToggle(_)
                     | Action::HoldShortcut(_)
                     | Action::TapKeyHoldingModifiers(_)
                     | Action::HoldModifier(_) => Category::Editing,

@@ -76,7 +76,10 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
         Action::Cut => "action-icons/scissors.svg",
         Action::Undo => "action-icons/undo-2.svg",
         Action::Redo => "action-icons/redo-2.svg",
-        Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
+        Action::SelectAll
+        | Action::Workflow(_)
+        | Action::WorkflowWhileHeld(_)
+        | Action::WorkflowToggle(_) => "action-icons/list-checks.svg",
         Action::Find => "action-icons/search.svg",
         Action::Save => "action-icons/save.svg",
         Action::BrowserBack => "action-icons/arrow-left.svg",

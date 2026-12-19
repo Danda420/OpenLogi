@@ -9,7 +9,7 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{
     bindings_for, button_bindings_for, hidpp_gesture_maps_for, oshook_gestures_for,
 };
-use openlogi_core::config::{Config, KeyTrigger};
+use openlogi_core::config::{Config, KeyTrigger, MacroDefinition, MacroRepeat};
 use tracing::debug;
 
 use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
@@ -814,22 +814,42 @@ impl AppState {
     }
 
     /// The named macro library, for the picker's list.
-    pub fn macros(&self) -> &BTreeMap<String, Vec<WorkflowStep>> {
+    pub fn macros(&self) -> &BTreeMap<String, MacroDefinition> {
         &self.config.macros
     }
 
-    /// Save a recorded macro in the named library. The library is a template
-    /// list only: buttons that already use a macro keep their copied steps.
-    /// No reload is needed because the agent reads macros through the
-    /// bindings that reference them, not from the library itself.
-    pub fn save_macro(&mut self, name: &str, steps: Vec<WorkflowStep>) -> StateEvents {
+    /// Save a macro in the named library. Bindings hold a copy of the steps,
+    /// so every button still assigned the previous version is rewritten to
+    /// the new one too; a button whose action was edited by hand no longer
+    /// matches and is left alone.
+    pub fn save_macro(
+        &mut self,
+        name: &str,
+        steps: Vec<WorkflowStep>,
+        repeat: MacroRepeat,
+    ) -> StateEvents {
         let name = name.trim();
         if name.is_empty() || steps.is_empty() {
             return StateEvents::default();
         }
-        self.config.edit(|config| config.set_macro(name, steps));
-        self.config.persist("macro");
-        StateEvents::default()
+        let previous = self.config.macro_definition(name).cloned();
+        let definition = MacroDefinition::new(steps, repeat);
+        let mut bindings_changed = false;
+        self.config.edit(|config| {
+            config.set_macro(name, definition.clone());
+            if let Some(previous) = previous.filter(|previous| *previous != definition) {
+                bindings_changed =
+                    config.replace_action_everywhere(&previous.action(), &definition.action()) > 0;
+            }
+        });
+        if bindings_changed {
+            self.restore_binding_projections();
+            self.persist_and_reload("macro");
+            self.for_current_device(StateEvent::BindingsChanged)
+        } else {
+            self.config.persist("macro");
+            StateEvents::default()
+        }
     }
 
     /// Remove a macro from the named library. Buttons that were assigned it

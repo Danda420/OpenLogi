@@ -302,7 +302,11 @@ impl Action {
             | Action::PreviousKeypadPage
             | Action::NextKeypadPage
             | Action::OpenApplication(_)
-            | Action::HoldModifier(_) => Effect::AgentSide,
+            | Action::HoldModifier(_)
+            // The agent's press lifecycle owns the repetition; a one-shot
+            // dispatch has nothing to post.
+            | Action::WorkflowWhileHeld(_)
+            | Action::WorkflowToggle(_) => Effect::AgentSide,
 
             Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
             Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },

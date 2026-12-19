@@ -22,13 +22,14 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{KeyCombo, MouseButton, WorkflowStep};
+use openlogi_core::config::MacroRepeat;
 
 use crate::features::binding_editor::{
     Recording, RecordsShortcut, ShortcutRecorder, compact_panel, editor_section,
 };
 use crate::features::mouse::editor_mode::{append_macro_chord, append_macro_step, nudge_delay};
 use crate::state::AppState;
-use crate::ui::components::{MenuRow, control_button, control_input};
+use crate::ui::components::{MenuRow, Pill, control_button, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
 
 /// Width of the macro list column.
@@ -70,6 +71,8 @@ pub struct MacrosPanel {
     step_input: Entity<InputState>,
     editing_step: Option<usize>,
     steps: Vec<WorkflowStep>,
+    /// How the assigned button drives the sequence.
+    repeat: MacroRepeat,
     recording: Option<ShortcutRecorder>,
     record_wanted: bool,
     last: Option<Instant>,
@@ -97,6 +100,7 @@ impl MacrosPanel {
             step_input,
             editing_step: None,
             steps: Vec::new(),
+            repeat: MacroRepeat::default(),
             recording: None,
             record_wanted: false,
             last: None,
@@ -108,11 +112,13 @@ impl MacrosPanel {
 
     /// Show a saved macro in the editor.
     fn load(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let steps = AppState::try_read(cx)
-            .and_then(|state| state.macros().get(&name).cloned())
-            .unwrap_or_default();
+        let definition =
+            AppState::try_read(cx).and_then(|state| state.macros().get(&name).cloned());
         self.selected = Some(name.clone());
-        self.steps = steps;
+        self.steps = definition
+            .as_ref()
+            .map_or_else(Vec::new, |definition| definition.steps.clone());
+        self.repeat = definition.map_or_else(MacroRepeat::default, |definition| definition.repeat);
         self.editing_step = None;
         self.recording = None;
         self.record_wanted = false;
@@ -140,6 +146,7 @@ impl MacrosPanel {
         );
         self.selected = None;
         self.steps.clear();
+        self.repeat = MacroRepeat::default();
         self.editing_step = None;
         self.recording = None;
         self.record_wanted = false;
@@ -174,10 +181,11 @@ impl MacrosPanel {
             return;
         }
         let steps = self.steps.clone();
+        let repeat = self.repeat;
         if let Some(old) = old.as_deref().filter(|old| *old != name) {
             AppState::apply(cx, |state| state.rename_macro(old, &name));
         }
-        AppState::apply(cx, |state| state.save_macro(&name, steps));
+        AppState::apply(cx, |state| state.save_macro(&name, steps, repeat));
         self.selected = Some(name);
         self.notice = Some(Notice::Saved);
         cx.notify();
@@ -315,7 +323,7 @@ impl MacrosPanel {
             state
                 .macros()
                 .iter()
-                .map(|(name, steps)| (name.clone(), steps.len()))
+                .map(|(name, definition)| (name.clone(), definition.steps.len()))
                 .collect()
         });
         let selected = self.selected.clone();
@@ -426,6 +434,40 @@ impl MacrosPanel {
                                 }
                             }),
                     ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex().gap_1().w_full().children(
+                            [
+                                (MacroRepeat::NoRepeat, tr!("macros.repeat_none")),
+                                (MacroRepeat::WhileHeld, tr!("macros.repeat_hold")),
+                                (MacroRepeat::Toggle, tr!("macros.repeat_toggle")),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (mode, label))| {
+                                let repeat_view = view.clone();
+                                Pill::new(("macro-repeat", idx), label)
+                                    .debug_selector(move || format!("macro-repeat-{idx}"))
+                                    .selected(self.repeat == mode)
+                                    .on_click(move |_event, _window, cx| {
+                                        repeat_view.update(cx, |panel, cx| {
+                                            panel.repeat = mode;
+                                            cx.notify();
+                                        });
+                                    })
+                            }),
+                        ),
+                    )
+                    .child(div().text_caption().text_color(pal.text_muted).child(
+                        match self.repeat {
+                            MacroRepeat::NoRepeat => tr!("macros.repeat_none_hint"),
+                            MacroRepeat::WhileHeld => tr!("macros.repeat_hold_hint"),
+                            MacroRepeat::Toggle => tr!("macros.repeat_toggle_hint"),
+                        },
+                    )),
             )
             .child(
                 h_flex()
@@ -747,7 +789,7 @@ fn step_count(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext, px, size};
-    use openlogi_core::config::Config;
+    use openlogi_core::config::{Config, MacroRepeat};
 
     use super::{MacrosPanel, WorkflowStep};
     use crate::services::assets::AssetResolver;
@@ -806,13 +848,18 @@ mod tests {
             );
         });
 
+        click(cx, "macro-repeat-1");
         click(cx, "macro-save");
         let saved = cx.update(|_, cx| {
             AppState::try_read(cx)
                 .and_then(|state| state.macros().get("my macro").cloned())
                 .expect("the macro is saved")
         });
-        assert!(matches!(saved.last(), Some(WorkflowStep::PressKey(_))));
+        assert_eq!(saved.repeat, MacroRepeat::WhileHeld);
+        assert!(matches!(
+            saved.steps.last(),
+            Some(WorkflowStep::PressKey(_))
+        ));
         assert!(cx.debug_bounds("macro-list-0").is_some());
 
         click(cx, "macro-list-0");

@@ -2,7 +2,6 @@ use crate::ui::theme::FocusRingStyle as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::Arc;
-use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
@@ -16,11 +15,9 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     v_flex,
 };
-use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection, WorkflowStep};
+use openlogi_core::binding::{Action, ButtonId, GamingLayout, GestureDirection};
 
-use super::editor_mode::{
-    EditorMode, PickerDrafts, append_macro_chord, append_macro_step, nudge_delay,
-};
+use super::editor_mode::{EditorMode, PickerDrafts};
 use super::force_sensing::{ForceSensingFacts, ForceSensingSlider, PressForce};
 use super::geometry::{
     LABEL_H, LabelDistribution, asset_dimensions_for_png, asset_has_button_labels,
@@ -197,25 +194,8 @@ pub struct MouseModelView {
     pub(super) custom_shortcut_input: Entity<InputState>,
     pub(super) custom_application_input: Entity<InputState>,
     pub(super) custom_command_input: Entity<InputState>,
-    /// The name a recorded macro is saved under.
-    pub(super) macro_name_input: Entity<InputState>,
     /// The Record button's area; a recording lasts while focus stays in it.
     shortcut_record_focus: FocusHandle,
-    /// The macro Record button's area, kept apart from the shortcut one
-    /// because both editors are on screen at once.
-    macro_record_focus: FocusHandle,
-    /// The key interceptor while a macro is recording. Independent of
-    /// [`Self::mode`]: the picker stays open while keys are appended.
-    macro_recording: Option<ShortcutRecorder>,
-    /// Whether the user wants the macro capture running. A click on the
-    /// unfocusable pad still steals focus for an instant, so the capture is
-    /// restarted after it while this stays set.
-    macro_recording_wanted: bool,
-    /// The captured macro sequence. It outlives the recorder so stopping
-    /// keeps what was recorded, ready to save.
-    macro_steps: Vec<WorkflowStep>,
-    /// When the last captured key landed, to time the next delay.
-    macro_last: Option<Instant>,
     /// The canvas area as last laid out, which the model and its cards fit
     /// inside. `None` until the first frame measures it.
     canvas_room: Option<Size<Pixels>>,
@@ -269,16 +249,6 @@ impl MouseModelView {
             }
         })
         .detach();
-        let macro_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr!("actions.macro_name_placeholder"))
-        });
-        cx.subscribe(&macro_name_input, |view, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                view.edit_picker_drafts(|drafts| drafts.invalid.macro_name = false);
-                cx.notify();
-            }
-        })
-        .detach();
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
@@ -297,13 +267,7 @@ impl MouseModelView {
             custom_shortcut_input,
             custom_application_input,
             custom_command_input,
-            macro_name_input,
             shortcut_record_focus: cx.focus_handle(),
-            macro_record_focus: cx.focus_handle(),
-            macro_recording: None,
-            macro_recording_wanted: false,
-            macro_steps: Vec::new(),
-            macro_last: None,
             canvas_room: None,
             _state_obs: state_obs,
         }
@@ -312,7 +276,6 @@ impl MouseModelView {
     /// Edit `control` in the inspector, closing the picker; selecting the
     /// control already edited changes nothing. Callers must `cx.notify()`.
     pub(super) fn select(&mut self, control: MouseControlId) {
-        self.clear_macro_draft();
         self.mode = mem::take(&mut self.mode).select(control);
     }
 
@@ -326,13 +289,11 @@ impl MouseModelView {
     /// draft cleared, so a shortcut, application or command typed for one
     /// button doesn't reappear for another. Callers must `cx.notify()`.
     pub(super) fn open_action_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_macro_draft();
         for input in [
             &self.action_search,
             &self.custom_shortcut_input,
             &self.custom_application_input,
             &self.custom_command_input,
-            &self.macro_name_input,
         ] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -342,7 +303,6 @@ impl MouseModelView {
     /// Close the action picker, ending any recording. Callers must
     /// `cx.notify()`.
     pub(super) fn close_action_picker(&mut self) {
-        self.clear_macro_draft();
         self.mode = mem::take(&mut self.mode).close_picker();
     }
 
@@ -389,134 +349,9 @@ impl MouseModelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clear_macro_draft();
         let area = &self.shortcut_record_focus;
         self.mode = mem::take(&mut self.mode)
             .toggle_recording(|| ShortcutRecorder::start(area, window, cx));
-        cx.notify();
-    }
-
-    /// Start recording a macro sequence, or stop the recording in progress.
-    /// Each recorded key becomes a [`WorkflowStep::PressKey`], with a
-    /// [`WorkflowStep::Delay`] carrying the pause before it.
-    pub(super) fn toggle_macro_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = mem::take(&mut self.mode).stop_recording();
-        if self.macro_recording.is_some() {
-            self.macro_recording = None;
-            self.macro_recording_wanted = false;
-        } else {
-            self.macro_steps.clear();
-            self.macro_last = None;
-            self.macro_recording_wanted = true;
-            self.macro_recording = Some(ShortcutRecorder::start(
-                &self.macro_record_focus,
-                window,
-                cx,
-            ));
-        }
-        cx.notify();
-    }
-
-    /// Append `step` to the macro draft, timing the pause before it, and
-    /// resume the capture if a click on the pad interrupted it. The pad is not
-    /// focusable, but the click still moves focus for an instant, which ends
-    /// the recorder; the user's intent to keep recording outlives that.
-    pub(super) fn push_macro_step(
-        &mut self,
-        step: WorkflowStep,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        append_macro_step(
-            &mut self.macro_steps,
-            &mut self.macro_last,
-            step,
-            Instant::now(),
-        );
-        if self.macro_recording_wanted {
-            // The click clears focus after this handler, so resume next frame
-            // rather than here, or the resumed recorder is cancelled at once.
-            self.macro_recording = None;
-            let view = cx.entity();
-            window.defer(cx, move |window, cx| {
-                view.update(cx, |view, cx| {
-                    if view.macro_recording_wanted && view.macro_recording.is_none() {
-                        view.macro_recording = Some(ShortcutRecorder::start(
-                            &view.macro_record_focus,
-                            window,
-                            cx,
-                        ));
-                    }
-                });
-            });
-        }
-    }
-
-    /// Change the recorded delay at `idx` by `delta_millis`, for the macro
-    /// editor's steppers.
-    pub(super) fn adjust_macro_delay(&mut self, idx: usize, delta_millis: i64) {
-        nudge_delay(&mut self.macro_steps, idx, delta_millis);
-    }
-
-    /// Drop the macro recording in progress and the captured sequence.
-    fn clear_macro_draft(&mut self) {
-        self.macro_recording = None;
-        self.macro_recording_wanted = false;
-        self.macro_steps.clear();
-        self.macro_last = None;
-    }
-
-    /// Append a recorded chord to the macro in progress. Returns whether a
-    /// macro was recording, so the plain shortcut recorder can take the event
-    /// otherwise.
-    fn record_macro_chord(
-        &mut self,
-        recording: Recording,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.macro_recording.is_none() {
-            return false;
-        }
-        match recording {
-            Recording::Chord(combo) => append_macro_chord(
-                &mut self.macro_steps,
-                &mut self.macro_last,
-                combo,
-                Instant::now(),
-            ),
-            // Escape, or focus leaving the record area, ends the recording
-            // and keeps what was captured so far. Escape is a press inside
-            // the area, so it also gives up the intent to keep recording;
-            // focus leaving does not, so a pad click can resume it.
-            Recording::Cancelled => {
-                self.macro_recording = None;
-                if self.macro_record_focus.contains_focused(window, cx) {
-                    self.macro_recording_wanted = false;
-                }
-            }
-            // A key a chord cannot express (a media key, or Shift with a
-            // symbol) is skipped rather than ending the macro.
-            Recording::Unsupported | Recording::ShiftedSymbol => {}
-        }
-        true
-    }
-
-    /// Save the captured sequence under the name in the macro field, then
-    /// clear the draft. A blank name or no steps marks the field instead.
-    pub(super) fn save_macro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.macro_name_input.read(cx).value().trim().to_string();
-        if name.is_empty() || self.macro_steps.is_empty() {
-            self.edit_picker_drafts(|drafts| drafts.invalid.macro_name = true);
-            cx.notify();
-            return;
-        }
-        let steps = mem::take(&mut self.macro_steps);
-        self.macro_recording = None;
-        self.macro_last = None;
-        AppState::apply(cx, |state| state.save_macro(&name, steps));
-        self.macro_name_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
@@ -551,10 +386,6 @@ impl MouseModelView {
             wheel_direction,
             shortcut_recording: self.mode.is_recording(),
             shortcut_record_focus: &self.shortcut_record_focus,
-            macro_name_input: &self.macro_name_input,
-            macro_recording: self.macro_recording.is_some(),
-            macro_steps: &self.macro_steps,
-            macro_record_focus: &self.macro_record_focus,
             invalid,
             view,
             toggle: Self::toggle_action_picker,
@@ -567,7 +398,6 @@ impl MouseModelView {
         }
         self.current_device_key = device_key;
         self.hovered = None;
-        self.clear_macro_draft();
         self.mode = EditorMode::Idle;
     }
 
@@ -692,11 +522,6 @@ impl RecordsShortcut for MouseModelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.macro_recording.is_some() {
-            self.record_macro_chord(recording, window, cx);
-            cx.notify();
-            return;
-        }
         self.mode = mem::take(&mut self.mode).stop_recording();
         if let Some(drafts) = self.mode.drafts_mut() {
             match recording {

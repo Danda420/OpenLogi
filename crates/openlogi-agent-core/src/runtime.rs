@@ -727,10 +727,64 @@ impl HeldDpiShifts {
     }
 }
 
+/// Workflows looping under the press lifecycle: a held one stops on release,
+/// a toggled one stays until its control is pressed again.
+#[derive(Default)]
+struct RepeatingMacros {
+    held: HashMap<PressToken, openlogi_inject::RepeatingWorkflow>,
+    toggled: HashMap<(Option<String>, PressControl), openlogi_inject::RepeatingWorkflow>,
+    /// Presses already acted on, so a later `Triggered` event for the same
+    /// press cannot toggle twice.
+    seen: HashSet<PressToken>,
+}
+
+impl RepeatingMacros {
+    /// Start the loop `action` asks for. Returns whether it was a repeating
+    /// workflow, which the one-shot dispatcher must then leave alone.
+    fn start(&mut self, press: &PressToken, action: &Action) -> bool {
+        match action {
+            Action::WorkflowWhileHeld(steps) => {
+                self.held
+                    .entry(press.clone())
+                    .or_insert_with(|| openlogi_inject::start_repeating_workflow(steps.clone()));
+                true
+            }
+            Action::WorkflowToggle(steps) => {
+                if self.seen.insert(press.clone()) {
+                    let key = (
+                        press.device_key().map(str::to_owned),
+                        press.control().clone(),
+                    );
+                    if self.toggled.remove(&key).is_none() {
+                        self.toggled.insert(
+                            key,
+                            openlogi_inject::start_repeating_workflow(steps.clone()),
+                        );
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Release one press. A canceled press also stops the toggles its device
+    /// left running, so an unplugged mouse cannot keep typing.
+    fn end(&mut self, press: &PressToken, canceled: bool) {
+        self.held.remove(press);
+        self.seen.remove(press);
+        if canceled {
+            let device = press.device_key().map(str::to_owned);
+            self.toggled.retain(|(key, _), _| *key != device);
+        }
+    }
+}
+
 struct ButtonEventHandler {
     executor: ActionExecutor,
     held: HeldShortcuts,
     held_dpi: HeldDpiShifts,
+    repeats: RepeatingMacros,
     /// Presses that opened the Actions Ring as they went down. Releasing one
     /// can choose a slot; a ring a gesture or a long press opened stays open
     /// past the release that follows it.
@@ -743,6 +797,7 @@ impl ButtonEventHandler {
             executor,
             held: HeldShortcuts::default(),
             held_dpi: HeldDpiShifts::default(),
+            repeats: RepeatingMacros::default(),
             ring_triggers: HashSet::new(),
         }
     }
@@ -769,6 +824,8 @@ impl ButtonEventHandler {
             ButtonRuntimeEvent::Ended { press, reason } => {
                 self.held.end(press.token());
                 self.held_dpi.end(&self.executor, press.token());
+                self.repeats
+                    .end(press.token(), matches!(reason, EndReason::Canceled(_)));
                 // A canceled press may never have been let go, so it chooses
                 // nothing and the ring stays open for the pointer.
                 if self.ring_triggers.remove(press.token())
@@ -807,6 +864,9 @@ impl ButtonEventHandler {
         }
         if matches!(action, Action::DpiShift) {
             self.held_dpi.start(&self.executor, press, device_key);
+            return;
+        }
+        if self.repeats.start(press, action) {
             return;
         }
         if !self.held.start(press, action) {

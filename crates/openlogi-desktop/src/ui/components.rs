@@ -699,6 +699,13 @@ impl Pill {
         self
     }
 
+    /// Name the pill for GPUI's test queries.
+    #[must_use]
+    pub(crate) fn debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        self.button = self.button.debug_selector(selector);
+        self
+    }
+
     /// The stock button, with the house selected look on an enabled selection.
     fn into_button(self, pal: theme::Palette) -> gpui_kit::component::button::Button {
         let marked = self.selected && !self.disabled;

@@ -174,6 +174,18 @@ impl PressToken {
     }
 }
 
+impl PressToken {
+    /// The physical control this press came from, stable across its presses.
+    pub(crate) fn control(&self) -> &PressControl {
+        &self.key.control
+    }
+
+    /// The HID++ device key behind the press, or `None` for an OS-hook one.
+    pub(crate) fn device_key(&self) -> Option<&str> {
+        self.key.source.device_key()
+    }
+}
+
 /// State retained from `Down` until the exactly-once terminal event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActivePress {

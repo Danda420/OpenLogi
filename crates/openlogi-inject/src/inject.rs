@@ -381,26 +381,102 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
     command.stdin(Stdio::null()).stdout(Stdio::null()).status()
 }
 
+/// Run one workflow step on the current thread.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn run_step(step: &WorkflowStep) {
+    match step {
+        WorkflowStep::TypeText(text) => platform::type_text(text),
+        WorkflowStep::PressKey(combo) => platform::press_combo(combo),
+        WorkflowStep::Delay { millis } => {
+            std::thread::sleep(std::time::Duration::from_millis(*millis));
+        }
+        WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
+        WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
+        // The same path a mouse-button Action takes, which is the only
+        // one that posts on every backend (`click_mouse` is the
+        // ownership-aware edge sender, and on non-Windows it only feeds
+        // tests).
+        WorkflowStep::MouseClick(button) => platform::execute(&button.action()),
+    }
+}
+
 /// Run workflow steps in order on the current (worker) thread, so a `Delay`
 /// never stalls the event tap. Each step is one call into the platform
 /// backend; a backend that cannot perform a step logs and moves on.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn run_workflow(steps: &[WorkflowStep]) {
     for step in steps {
-        match step {
-            WorkflowStep::TypeText(text) => platform::type_text(text),
-            WorkflowStep::PressKey(combo) => platform::press_combo(combo),
-            WorkflowStep::Delay { millis } => {
-                std::thread::sleep(std::time::Duration::from_millis(*millis));
+        run_step(step);
+    }
+}
+
+/// A workflow looping on its own thread until dropped. Dropping it stops the
+/// loop after the current step; a delay wakes early, so the thread exits
+/// promptly without being joined.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub struct RepeatingWorkflow {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl Drop for RepeatingWorkflow {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Start `steps` looping with no pause between the end of one run and the
+/// start of the next. The returned handle keeps it running; drop it to stop.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[must_use]
+pub fn start_repeating_workflow(steps: Vec<WorkflowStep>) -> RepeatingWorkflow {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let spawned = std::thread::Builder::new()
+        .name("openlogi-macro-repeat".into())
+        .spawn(move || {
+            while !thread_stop.load(Ordering::Acquire) {
+                run_workflow_cancellable(&steps, &thread_stop);
             }
-            WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
-            WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
-            // The same path a mouse-button Action takes, which is the only
-            // one that posts on every backend (`click_mouse` is the
-            // ownership-aware edge sender, and on non-Windows it only feeds
-            // tests).
-            WorkflowStep::MouseClick(button) => platform::execute(&button.action()),
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the macro repeat thread");
+    }
+    RepeatingWorkflow { stop }
+}
+
+/// [`run_workflow`] that stops between steps, and during a delay, once the
+/// handle is dropped.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn run_workflow_cancellable(steps: &[WorkflowStep], stop: &std::sync::atomic::AtomicBool) {
+    for step in steps {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return;
         }
+        match step {
+            WorkflowStep::Delay { millis } => sleep_cancellable(*millis, stop),
+            other => run_step(other),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn sleep_cancellable(millis: u64, stop: &std::sync::atomic::AtomicBool) {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_millis(millis);
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
     }
 }
 

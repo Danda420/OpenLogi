@@ -24,6 +24,7 @@ mod function_key;
 mod gestures;
 mod identity;
 mod key_trigger;
+mod macros;
 mod migrate;
 mod per_app;
 mod per_device;
@@ -53,6 +54,7 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use macros::{MacroDefinition, MacroRepeat};
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
@@ -185,15 +187,50 @@ pub struct Config {
     /// rejects an `app:` profile key that names no alias here.
     #[serde(default, skip_serializing_if = "AppAliases::is_empty")]
     pub apps: AppAliases,
-    /// Named reusable macro sequences, keyed by the name the user gave them.
-    /// Assigning one to a button copies its steps into that button's
-    /// [`Binding`](crate::binding::Binding) as an
-    /// [`Action::Workflow`](crate::binding::Action::Workflow); the library is
-    /// only the template, so editing a macro never changes a button that
-    /// already uses it. An older binary that does not know this field would
-    /// reject the file, which is why `fs` loads it only when present.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub macros: BTreeMap<String, Vec<WorkflowStep>>,
+    /// Named reusable macros, keyed by the name the user gave them.
+    /// Assigning one to a button copies its steps (and repeat mode) into that
+    /// button's [`Binding`](crate::binding::Binding); the library is only the
+    /// template, so editing a macro never changes a button that already uses
+    /// it.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_macros"
+    )]
+    pub macros: BTreeMap<String, MacroDefinition>,
+}
+
+/// Read the macro library, accepting the older shape that stored each macro as
+/// a bare step array: those become a macro with the default repeat mode. The
+/// new shape is a table with `steps` and `repeat`.
+fn deserialize_macros<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, MacroDefinition>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize as _;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawMacro {
+        Definition(MacroDefinition),
+        Steps(Vec<WorkflowStep>),
+    }
+
+    let raw = BTreeMap::<String, RawMacro>::deserialize(deserializer)?;
+    Ok(raw
+        .into_iter()
+        .map(|(name, entry)| {
+            let definition = match entry {
+                RawMacro::Definition(definition) => definition,
+                RawMacro::Steps(steps) => {
+                    MacroDefinition::new(steps, crate::config::MacroRepeat::NoRepeat)
+                }
+            };
+            (name, definition)
+        })
+        .collect())
 }
 
 impl Default for Config {
@@ -260,19 +297,26 @@ impl Config {
 
     /// The steps of the named macro, or `None` when no macro has that name.
     #[must_use]
+    pub fn macro_definition(&self, name: &str) -> Option<&MacroDefinition> {
+        self.macros.get(name)
+    }
+
+    /// The steps of the named macro, or `None` when no macro has that name.
+    #[must_use]
     pub fn macro_steps(&self, name: &str) -> Option<&[WorkflowStep]> {
-        self.macros.get(name).map(Vec::as_slice)
+        self.macro_definition(name)
+            .map(|definition| definition.steps.as_slice())
     }
 
     /// Save `steps` under `name`, replacing a macro of the same name. An empty
     /// sequence removes the name instead, since a macro that types nothing is
     /// not worth keeping.
-    pub fn set_macro(&mut self, name: impl Into<String>, steps: Vec<WorkflowStep>) {
+    pub fn set_macro(&mut self, name: impl Into<String>, definition: MacroDefinition) {
         let name = name.into();
-        if steps.is_empty() {
+        if definition.steps.is_empty() {
             self.macros.remove(&name);
         } else {
-            self.macros.insert(name, steps);
+            self.macros.insert(name, definition);
         }
     }
 
