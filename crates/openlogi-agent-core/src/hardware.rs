@@ -507,68 +507,74 @@ impl DeviceOp {
         };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             // A mouse just woken from sleep can stay unresponsive for several
-            // seconds, so the colour cycle is retried instead of leaving the
-            // LEDs on the firmware's white until the user presses the button.
-            // The receiver lease is dropped between attempts so the wake-time
-            // capture rearm is not kept waiting.
-            if let Some((period_ms, intensity)) = cycle {
-                const ATTEMPTS: usize = 5;
-                const RETRY_DELAY: Duration = Duration::from_secs(3);
-                let mut last_error = None;
-                for attempt in 0..ATTEMPTS {
-                    if cancel.is_cancelled() {
-                        break;
-                    }
-                    let lease =
-                        tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                            .await
-                            .map_err(|_| WriteError::RequestTimedOut {
-                                operation: HidppOperation::Lighting,
-                            })?;
-                    if !device_io.allows_io() {
-                        return Err(WriteError::DeviceNotFound);
-                    }
-                    let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-                    match openlogi_hid::write::restore_default_lighting_on(
-                        &channel, period_ms, intensity,
-                    )
-                    .await
-                    {
-                        Ok(()) => return Ok(()),
-                        Err(error) => {
-                            warn!(
-                                ?error,
-                                attempt,
-                                "colour cycle write failed; retrying after the device settles"
-                            );
-                            last_error = Some(error);
-                        }
-                    }
-                    drop(lease);
-                    tokio::time::sleep(RETRY_DELAY).await;
+            // seconds, so a failed lighting write is retried instead of
+            // leaving the LEDs on the firmware's white until the user presses
+            // a control. The receiver lease is dropped between attempts so the
+            // wake-time capture rearm is not kept waiting.
+            const ATTEMPTS: usize = 5;
+            const RETRY_DELAY: Duration = Duration::from_secs(3);
+            // The ticket records at most one lease, on the first successful
+            // write; a retry after it has recorded cannot happen because that
+            // path returns.
+            let mut ticket = Some(ticket);
+            let mut last_error = None;
+            for attempt in 0..ATTEMPTS {
+                if cancel.is_cancelled() {
+                    break;
                 }
-                return Err(last_error.unwrap_or(WriteError::DeviceNotFound));
+                let lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
+                    .await
+                    .map_err(|_| WriteError::RequestTimedOut {
+                        operation: HidppOperation::Lighting,
+                    })?;
+                if !device_io.allows_io() {
+                    return Err(WriteError::DeviceNotFound);
+                }
+                let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+                let result = if let Some((period_ms, intensity)) = cycle {
+                    openlogi_hid::write::restore_default_lighting_on(&channel, period_ms, intensity)
+                        .await
+                } else {
+                    match write
+                        .apply_on(
+                            &channel,
+                            || cancel.is_cancelled(),
+                            || device_io.allows_io() && registry.is_current(&channel),
+                        )
+                        .await
+                    {
+                        Ok(lease) => {
+                            if let Some(lease) = lease
+                                && let Some(ticket) = ticket.take()
+                            {
+                                ticket.record(&route, channel.downgrade(), lease);
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                };
+                match result {
+                    Ok(()) => return Ok(()),
+                    // A permanent protocol answer (the device has no such
+                    // effect) will not change on retry; everything else after
+                    // a wake is worth one more try.
+                    Err(error)
+                        if attempt + 1 < ATTEMPTS
+                            && !matches!(error, WriteError::FeatureUnsupported { .. }) =>
+                    {
+                        warn!(
+                            ?error,
+                            attempt, "lighting write failed; retrying after the device settles"
+                        );
+                        last_error = Some(error);
+                    }
+                    Err(error) => return Err(error),
+                }
+                drop(lease);
+                tokio::time::sleep(RETRY_DELAY).await;
             }
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
-            if !device_io.allows_io() {
-                return Err(WriteError::DeviceNotFound);
-            }
-            let channel = authoritative_channel(Some(&capture), &registry, &route)?;
-            let lease = write
-                .apply_on(
-                    &channel,
-                    || cancel.is_cancelled(),
-                    || device_io.allows_io() && registry.is_current(&channel),
-                )
-                .await?;
-            if let Some(lease) = lease {
-                ticket.record(&route, channel.downgrade(), lease);
-            }
-            Ok(())
+            Err(last_error.unwrap_or(WriteError::DeviceNotFound))
         })
     }
 
